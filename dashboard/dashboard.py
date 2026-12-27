@@ -60,6 +60,8 @@ COLORS = {
     'blink': '\033[5m',
 }
 
+RESET = COLORS['reset']
+
 # Sci-Fi box characters
 BOX_CHARS = {
     'tl': '╔', 'tr': '╗', 'bl': '╚', 'br': '╝',
@@ -71,16 +73,16 @@ BOX_CHARS = {
 }
 
 def color(text, color_name):
-    return f"{COLORS.get(color_name, '')}{text}{COLORS['reset']}}"
+    return f"{COLORS.get(color_name, '')}{text}{RESET}"
 
 def bold(text):
-    return f"{COLORS['bold']}{text}{COLORS['reset']}"
+    return f"{COLORS['bold']}{text}{RESET}"
 
 def dim(text):
-    return f"{COLORS['dim']}{text}{COLORS['reset']}"
+    return f"{COLORS['dim']}{text}{RESET}"
 
 def glow(text, color_name='cyan'):
-    return f"{COLORS['bold']}{COLORS.get(color_name, '')}{text}{COLORS['reset']}"
+    return f"{COLORS['bold']}{COLORS.get(color_name, '')}{text}{RESET}"
 
 class Dashboard:
     def __init__(self):
@@ -421,7 +423,7 @@ class Dashboard:
 
 {glow('◦ CONTROLS:', 'magenta')}
   {color('[H]', 'cyan')} HOP         {dim('─')} Force identity rotation
-  {color('[D]', 'cyan')} DIAGNOSTIC  {dim('─'} Run system health check
+  {color('[D]', 'cyan')} DIAGNOSTIC  {dim('─')} Run system health check
   {color('[T]', 'cyan')} TOGGLE      {dim('─'} Switch operation mode
   {color('[C]', 'cyan')} CONNECT     {dim('─'} Start Cloudflare WARP
   {color('[S]', 'cyan')} DISCONNECT  {dim('─'} Stop Cloudflare WARP
@@ -448,7 +450,7 @@ class Dashboard:
 
 {glow('◦ SERVICE CONTROL:', 'magenta')}
   {color('STOP SV', 'red')} {dim('─')} Disables automatic quota rotation and continuation
-  {color('START SV', 'green')} {dim('─')} Enables automatic quota rotation
+  {color('START SV', 'green')} {dim('─'} Enables automatic quota rotation
   {dim('Use STOP SV when you want to control OpenCode manually')}
 
 {color('━' * 80, 'gray')}
