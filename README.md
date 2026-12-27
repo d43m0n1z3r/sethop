@@ -202,6 +202,44 @@ opencode
 
 ## Usage
 
+### Interactive Dashboard
+
+A beautiful interactive CLI dashboard is included for real-time monitoring:
+
+**Linux / macOS:**
+```bash
+# From the project directory
+./dashboard
+
+# Or if installed
+opencode-dashboard
+```
+
+**Windows:**
+```cmd
+dashboard.bat
+```
+
+**Dashboard Features:**
+- 🚀 Real-time WARP status monitoring
+- 📊 Connection statistics and rotation count
+- 🔍 Service status (systemd/launchd/Windows Services)
+- 🎯 Quota hit detection from OpenCode logs
+- ⌨️ Interactive controls:
+  - `[H]` Hop (force new IP)
+  - `[D]` Doctor (health check)
+  - `[T]` Toggle mode (unlimited/account)
+  - `[R]` Refresh dashboard
+  - `[Q]` Quit
+  - `[?]` Help
+
+The dashboard auto-refreshes every 2 seconds and shows:
+- Current mode (unlimited/account)
+- WARP connection status and egress IP
+- Service status across all platforms
+- Rotation statistics
+- Last quota hit time
+
 ### Windows
 
 After installation, openhop lives in the **tray** (icons by the clock):
@@ -235,6 +273,7 @@ The lane shim handles everything automatically.
 ```bash
 opencode-unlimited-hop      # force fresh identity
 opencode-unlimited-doctor    # health check
+./dashboard                  # launch interactive dashboard
 ```
 
 **Check services:**
@@ -254,6 +293,7 @@ opencode
 ```bash
 opencode-unlimited-hop      # force fresh identity
 opencode-unlimited-doctor    # health check
+./dashboard                  # launch interactive dashboard
 ```
 
 **Check launchd agents:**

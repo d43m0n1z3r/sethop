@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""
+openhop CLI Dashboard
+Real-time monitoring for openhop setup across Windows, Linux, and macOS.
+"""
+
+import os
+import sys
+import json
+import time
+import subprocess
+import re
+from datetime import datetime
+from pathlib import Path
+
+try:
+    from blessed import Terminal
+except ImportError:
+    print("Installing blessed for dashboard...")
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "blessed"])
+    from blessed import Terminal
+
+# Colors
+COLORS = {
+    'green': '\033[92m',
+    'red': '\033[91m',
+    'yellow': '\033[93m',
+    'blue': '\033[94m',
+    'cyan': '\033[96m',
+    'white': '\033[97m',
+    'reset': '\033[0m',
+    'bold': '\033[1m',
+}
+
+def color(text, color_name):
+    return f"{COLORS.get(color_name, '')}{text}{COLORS['reset']}"
+
+def bold(text):
+    return f"{COLORS['bold']}{text}{COLORS['reset']}"
+
+class Dashboard:
+    def __init__(self):
+        self.term = Terminal()
+        self.mode = "unknown"
+        self.warp_status = "unknown"
+        self.egress_ip = "unknown"
+        self.rotation_count = 0
+        self.last_quota_hit = None
+        self.service_status = {}
+        self.running = True
+        self.refresh_interval = 2  # seconds
+
+        # Detect platform
+        self.platform = self.detect_platform()
+        self.setup_paths()
+
+    def detect_platform(self):
+        if sys.platform == "win32":
+            return "windows"
+        elif sys.platform == "darwin":
+            return "macos"
+        else:
+            return "linux"
+
+    def setup_paths(self):
+        """Setup platform-specific paths"""
+        if self.platform == "windows":
+            self.opencode_log = Path(os.environ.get('LOCALAPPDATA', '')) / "openhop" / "logs"
+            self.warp_cli = Path(os.environ.get('LOCALAPPDATA', '')) / "Cloudflare" / "Cloudflare WARP" / "warp-cli.exe"
+            self.openhop_exe = Path(os.environ.get('LOCALAPPDATA', '')) / "openhop-setup" / "openhop.exe"
+        else:
+            self.opencode_log = Path.home() / ".local" / "share" / "opencode" / "log" / "opencode.log"
+            self.warp_cli = Path("/usr/bin/warp-cli")
+            self.openhop_shim = Path.home() / ".local" / "bin" / "opencode"
+
+    def check_mode(self):
+        """Check current mode (unlimited/account)"""
+        if self.platform == "windows":
+            # Check if openhop.exe exists and is running
+            if self.openhop_exe.exists():
+                try:
+                    result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq openhop.exe"], 
+                                          capture_output=True, text=True)
+                    if "openhop.exe" in result.stdout:
+                        self.mode = "unlimited"
+                        return
+                except:
+                    pass
+            self.mode = "account"
+        else:
+            # Check if lane shim exists and is the openhop version
+            if self.openhop_shim.exists():
+                try:
+                    with open(self.openhop_shim, 'r') as f:
+                        content = f.read()
+                        if "openhop" in content or "lane" in content:
+                            self.mode = "unlimited"
+                            return
+                except:
+                    pass
+            self.mode = "account"
+
+    def check_warp_status(self):
+        """Check WARP connection status"""
+        try:
+            if self.platform == "windows":
+                if self.warp_cli.exists():
+                    result = subprocess.run([str(self.warp_cli), "status"], 
+                                          capture_output=True, text=True, timeout=5)
+                    if "Connected" in result.stdout:
+                        self.warp_status = "connected"
+                        # Try to extract IP
+                        match = re.search(r'(\d+\.\d+\.\d+\.\d+)', result.stdout)
+                        if match:
+                            self.egress_ip = match.group(1)
+                    else:
+                        self.warp_status = "disconnected"
+                else:
+                    self.warp_status = "not installed"
+            else:
+                if self.warp_cli.exists():
+                    result = subprocess.run(["warp-cli", "status"], 
+                                          capture_output=True, text=True, timeout=5)
+                    if "Connected" in result.stdout:
+                        self.warp_status = "connected"
+                        match = re.search(r'(\d+\.\d+\.\d+\.\d+)', result.stdout)
+                        if match:
+                            self.egress_ip = match.group(1)
+                    else:
+                        self.warp_status = "disconnected"
+                else:
+                    self.warp_status = "not installed"
+        except Exception as e:
+            self.warp_status = "error"
+            self.egress_ip = "error"
+
+    def check_services(self):
+        """Check service status"""
+        if self.platform == "windows":
+            # Check openhop process
+            try:
+                result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq openhop.exe"],
+                                      capture_output=True, text=True)
+                self.service_status['openhop'] = "running" if "openhop.exe" in result.stdout else "stopped"
+            except:
+                self.service_status['openhop'] = "unknown"
+        elif self.platform == "linux":
+            # Check systemd services
+            try:
+                result = subprocess.run(["systemctl", "--user", "is-active", "opencode-unlimited-guard.service"],
+                                      capture_output=True, text=True)
+                self.service_status['guard'] = result.stdout.strip()
+            except:
+                self.service_status['guard'] = "unknown"
+            
+            try:
+                result = subprocess.run(["sudo", "systemctl", "is-active", "opencode-unlimited-keeper.service"],
+                                      capture_output=True, text=True)
+                self.service_status['keeper'] = result.stdout.strip()
+            except:
+                self.service_status['keeper'] = "unknown"
+        elif self.platform == "macos":
+            # Check launchd agents
+            try:
+                result = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
+                self.service_status['launchd'] = "running" if "opencode" in result.stdout else "stopped"
+            except:
+                self.service_status['launchd'] = "unknown"
+
+    def check_quota_hits(self):
+        """Check OpenCode log for quota hits"""
+        if not self.opencode_log.exists():
+            return
+
+        try:
+            log_file = self.opencode_log / "opencode.log" if self.opencode_log.is_dir() else self.opencode_log
+            if not log_file.exists():
+                return
+
+            # Read last 100 lines
+            result = subprocess.run(["tail", "-n", "100", str(log_file)],
+                                  capture_output=True, text=True)
+            
+            lines = result.stdout.split('\n')
+            quota_lines = [line for line in lines if "free usage limit" in line.lower() or "quota" in line.lower()]
+            
+            if quota_lines:
+                self.last_quota_hit = quota_lines[-1].strip()
+        except Exception as e:
+            pass
+
+    def draw_header(self):
+        """Draw dashboard header"""
+        header = f"""
+╔═══════════════════════════════════════════════════════════════════════════╗
+║ {bold('🚀 openhop Dashboard'):<73} ║
+║ {f'Platform: {self.platform.upper():<66}'} ║
+║ {f'Mode: {color(self.mode.upper(), "green" if self.mode == "unlimited" else "yellow"):<67}'} ║
+║ {f'Time: {datetime.now().strftime("%Y-%m-%d %H:%M:%S"):<66}'} ║
+╚═══════════════════════════════════════════════════════════════════════════╝
+"""
+        return header
+
+    def draw_status(self):
+        """Draw status section"""
+        warp_color = "green" if self.warp_status == "connected" else "red" if self.warp_status == "disconnected" else "yellow"
+        
+        status = f"""
+┌─ WARP STATUS ────────────────────────────────────────────────────────────┐
+│ {f'Status: {color(self.warp_status.upper(), warp_color):<60}'} │
+│ {f'Egress IP: {self.egress_ip:<56}'} │
+└──────────────────────────────────────────────────────────────────────────────┘"""
+        return status
+
+    def draw_services(self):
+        """Draw services section"""
+        services = f"""
+┌─ SERVICES ────────────────────────────────────────────────────────────────┐"""
+        
+        for name, status in self.service_status.items():
+            status_color = "green" if status == "running" or status == "active" else "red" if status == "stopped" or status == "inactive" else "yellow"
+            services += f"\n│ {f'{name.upper()}: {color(status.upper(), status_color):<58}'} │"
+        
+        services += "\n└──────────────────────────────────────────────────────────────────────────────┘"
+        return services
+
+    def draw_stats(self):
+        """Draw statistics section"""
+        stats = f"""
+┌─ STATISTICS ───────────────────────────────────────────────────────────────┐
+│ {f'Rotations today: {self.rotation_count:<54}'} │
+│ {f'Last quota hit: {self.last_quota_hit[:55] if self.last_quota_hit else "None":<55}'} │
+└──────────────────────────────────────────────────────────────────────────────┘"""
+        return stats
+
+    def draw_controls(self):
+        """Draw controls section"""
+        controls = f"""
+┌─ CONTROLS ─────────────────────────────────────────────────────────────────┐
+│ {bold('[H]')} Hop (new IP)        {bold('[D]')} Doctor (health check)  {bold('[Q]')} Quit           │
+│ {bold('[T]')} Toggle mode         {bold('[R]')} Refresh                {bold('[?]')} Help           │
+└──────────────────────────────────────────────────────────────────────────────┘"""
+        return controls
+
+    def draw(self):
+        """Draw entire dashboard"""
+        output = self.draw_header()
+        output += self.draw_status()
+        output += self.draw_services()
+        output += self.draw_stats()
+        output += self.draw_controls()
+        
+        # Clear screen and draw
+        print(self.term.clear)
+        print(output)
+
+    def refresh(self):
+        """Refresh all data"""
+        self.check_mode()
+        self.check_warp_status()
+        self.check_services()
+        self.check_quota_hits()
+
+    def hop(self):
+        """Trigger a hop (new IP)"""
+        if self.platform == "windows":
+            if self.openhop_exe.exists():
+                subprocess.run([str(self.openhop_exe), "--hop"])
+        else:
+            subprocess.run(["opencode-unlimited-hop"])
+        self.rotation_count += 1
+
+    def doctor(self):
+        """Run health check"""
+        if self.platform == "windows":
+            if self.openhop_exe.exists():
+                subprocess.run([str(self.openhop_exe), "--doctor"])
+        else:
+            subprocess.run(["opencode-unlimited-doctor"])
+
+    def toggle_mode(self):
+        """Toggle between unlimited and account mode"""
+        if self.platform == "windows":
+            new_mode = "account" if self.mode == "unlimited" else "unlimited"
+            subprocess.run(["powershell", "-ExecutionPolicy", "Bypass", "-File", "toggle.ps1", new_mode])
+        else:
+            new_mode = "account" if self.mode == "unlimited" else "unlimited"
+            subprocess.run(["./toggle.sh", new_mode])
+        self.mode = new_mode
+
+    def show_help(self):
+        """Show help"""
+        help_text = f"""
+{bold('openhop Dashboard Help')}
+
+{bold('Controls:')}
+  [H] Hop         - Force a new IP address
+  [D] Doctor      - Run health check
+  [T] Toggle      - Switch between unlimited/account mode
+  [R] Refresh     - Manually refresh dashboard
+  [Q] Quit        - Exit dashboard
+  [?] Help        - Show this help
+
+{bold('Status Indicators:')}
+  {color('GREEN', 'green')}    - Connected/Running/Active
+  {color('RED', 'red')}      - Disconnected/Stopped/Inactive
+  {color('YELLOW', 'yellow')}   - Unknown/Error/Not installed
+
+{bold('Modes:')}
+  {color('UNLIMITED', 'green')}  - WARP + openhop + auto rotation (free tier)
+  {color('ACCOUNT', 'yellow')}   - Direct connection (paid account)
+
+Press any key to continue...
+"""
+        print(self.term.clear)
+        print(help_text)
+        self.term.inkey()
+
+    def run(self):
+        """Main dashboard loop"""
+        print(self.term.enter_fullscreen)
+        
+        try:
+            self.refresh()
+            self.draw()
+            
+            while self.running:
+                # Non-blocking key press check
+                with self.term.cbreak():
+                    key = self.term.inkey(timeout=self.refresh_interval)
+                
+                if key:
+                    key = key.lower()
+                    if key == 'q':
+                        self.running = False
+                    elif key == 'h':
+                        self.hop()
+                    elif key == 'd':
+                        self.doctor()
+                    elif key == 't':
+                        self.toggle_mode()
+                    elif key == 'r':
+                        self.refresh()
+                    elif key == '?':
+                        self.show_help()
+                        self.refresh()
+                
+                # Auto refresh
+                self.refresh()
+                self.draw()
+                
+        except KeyboardInterrupt:
+            self.running = False
+        finally:
+            print(self.term.exit_fullscreen)
+            print(color("\nDashboard closed.", "green"))
+
+def main():
+    """Main entry point"""
+    dashboard = Dashboard()
+    dashboard.run()
+
+if __name__ == "__main__":
+    main()

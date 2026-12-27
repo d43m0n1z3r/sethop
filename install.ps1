@@ -193,6 +193,16 @@ if (-not (Test-Path $shortcutPath)) {
     Write-Success "Desktop shortcut created"
 }
 
+# Install dashboard
+Write-Info "Installing dashboard..."
+$dashboardScript = "$PSScriptRoot\dashboard.py"
+if (Test-Path $dashboardScript) {
+    Copy-Item $dashboardScript $openhopDir -Force
+    Write-Success "Dashboard installed"
+} else {
+    Write-Color "  Dashboard script not found in install directory" "Yellow"
+}
+
 Write-Color ""
 Write-Color "==================================================" "White"
 Write-Success "Installation complete!"

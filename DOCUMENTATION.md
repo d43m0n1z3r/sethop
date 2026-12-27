@@ -453,6 +453,155 @@ Same as Linux/macOS but in Windows AppData.
 
 ---
 
+## Interactive Dashboard
+
+### Overview
+
+The openhop-setup includes an interactive CLI dashboard for real-time monitoring of your openhop installation. It provides a beautiful terminal-based interface to:
+
+- Monitor WARP connection status
+- Track rotation statistics
+- View service status across all platforms
+- Detect quota hits from OpenCode logs
+- Execute common commands with keyboard shortcuts
+
+### Starting the Dashboard
+
+**Linux / macOS:**
+```bash
+# From the project directory
+./dashboard
+
+# Or if installed to system
+opencode-dashboard
+```
+
+**Windows:**
+```cmd
+# From the project directory
+dashboard.bat
+```
+
+### Dashboard Features
+
+#### Real-Time Monitoring
+
+The dashboard displays:
+
+- **Platform & Mode:** Shows current platform (Windows/Linux/macOS) and mode (unlimited/account)
+- **WARP Status:** Connection status (connected/disconnected/not installed) and egress IP
+- **Services:** Status of systemd services (Linux), launchd agents (macOS), or Windows Services
+- **Statistics:** Rotation count and last quota hit time
+- **Auto-refresh:** Updates every 2 seconds
+
+#### Visual Indicators
+
+- 🟢 **Green** — Connected, running, active
+- 🔴 **Red** — Disconnected, stopped, inactive
+- 🟡 **Yellow** — Unknown, error, not installed
+
+#### Keyboard Controls
+
+| Key | Action |
+|---|---|
+| `H` | Hop (force new IP) |
+| `D` | Doctor (run health check) |
+| `T` | Toggle mode (unlimited ↔ account) |
+| `R` | Refresh dashboard manually |
+| `Q` | Quit dashboard |
+| `?` | Show help |
+
+### Dashboard Architecture
+
+The dashboard is built with Python and the `blessed` library for cross-platform TUI support:
+
+```
+dashboard.py
+    ↓
+Detect platform (Windows/Linux/macOS)
+    ↓
+Setup paths (platform-specific)
+    ↓
+Main loop:
+    ├─ Check mode (unlimited/account)
+    ├─ Check WARP status
+    ├─ Check services
+    ├─ Check quota hits
+    ├─ Draw dashboard
+    └─ Handle keyboard input
+```
+
+### Platform-Specific Implementation
+
+#### Windows
+
+- Uses `tasklist` to check openhop.exe process
+- WARP status via `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\warp-cli.exe status`
+- Services checked via Windows Services
+- Logs in `%LOCALAPPDATA%\openhop\logs\`
+
+#### Linux
+
+- Checks lane shim in `~/.local/bin/opencode`
+- WARP status via `warp-cli status`
+- Services checked via systemd
+- Logs in `~/.local/share/opencode/log/opencode.log`
+
+#### macOS
+
+- Similar to Linux (lane shim check)
+- WARP status via `warp-cli status`
+- Services checked via launchd
+- Logs in `~/.local/share/opencode/log/opencode.log`
+
+### Customization
+
+You can customize the dashboard by editing `dashboard.py`:
+
+**Change refresh interval:**
+```python
+self.refresh_interval = 2  # Change to desired seconds
+```
+
+**Add custom statistics:**
+```python
+def draw_stats(self):
+    # Add your custom stats here
+    stats += f"\n│ {f'Custom stat: {self.custom_value:<54}'} │"
+```
+
+**Add custom key bindings:**
+```python
+elif key == 'x':
+    self.custom_action()
+```
+
+### Troubleshooting Dashboard
+
+**Dashboard won't start:**
+```bash
+# Install blessed library
+pip install blessed
+
+# Or use the installer's auto-install
+```
+
+**Colors not displaying:**
+- Ensure your terminal supports ANSI colors
+- Try a different terminal (Windows Terminal, iTerm2, etc.)
+
+**Services showing as unknown:**
+- Check that services are actually installed
+- Run `opencode-unlimited-doctor` first
+- Verify paths in dashboard.py setup_paths()
+
+**Quota hits not detected:**
+- Ensure OpenCode is logging to the expected path
+- Check that log file exists and is readable
+- Verify log parsing logic in check_quota_hits()
+
+---
+
 ## Troubleshooting Guide
 
 ### Windows
@@ -597,6 +746,9 @@ openhop-setup/
 ├── install.ps1         # Windows installer
 ├── toggle.sh           # Linux/macOS mode toggle
 ├── toggle.ps1          # Windows mode toggle
+├── dashboard.py        # Interactive CLI dashboard (Python)
+├── dashboard           # Dashboard launcher (Linux/macOS)
+├── dashboard.bat       # Dashboard launcher (Windows)
 ├── README.md           # User documentation
 ├── DOCUMENTATION.md    # This file
 ├── LICENSE             # MIT license

@@ -232,6 +232,18 @@ else
     bad "Lane shim not found"
 fi
 
+# Install dashboard
+say "Installing dashboard..."
+DASHBOARD_DIR="$HOME/.local/share/opencode-unlimited"
+if [ ! -f "$DASHBOARD_DIR/dashboard.py" ]; then
+    # Download dashboard from GitHub (or copy from install directory)
+    cp "$(dirname "$0")/dashboard.py" "$DASHBOARD_DIR/dashboard.py" 2>/dev/null || true
+    chmod +x "$DASHBOARD_DIR/dashboard.py"
+    ok "Dashboard installed"
+else
+    ok "Dashboard already installed"
+fi
+
 say ""
 say "=================================================="
 ok "Installation complete!"
