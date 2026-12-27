@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-openhop CLI Dashboard
+openhop CLI Dashboard - Sci-Fi Edition
 Real-time monitoring for openhop setup across Windows, Linux, and macOS.
+Cyberpunk/futuristic aesthetic theme.
 """
 
 import os
@@ -41,23 +42,45 @@ except ImportError:
     
     from blessed import Terminal
 
-# Colors
+# Sci-Fi Color Palette
 COLORS = {
-    'green': '\033[92m',
-    'red': '\033[91m',
-    'yellow': '\033[93m',
-    'blue': '\033[94m',
-    'cyan': '\033[96m',
-    'white': '\033[97m',
+    'cyan': '\033[38;5;51m',      # Bright cyan
+    'magenta': '\033[38;5;201m',  # Bright magenta
+    'purple': '\033[38;5;141m',   # Purple
+    'blue': '\033[38;5;33m',      # Deep blue
+    'green': '\033[38;5;46m',     # Neon green
+    'red': '\033[38;5;196m',      # Bright red
+    'yellow': '\033[38;5;226m',   # Bright yellow
+    'white': '\033[38;5;255m',    # White
+    'gray': '\033[38;5;245m',     # Gray
+    'dark': '\033[38;5;236m',     # Dark gray
     'reset': '\033[0m',
     'bold': '\033[1m',
+    'dim': '\033[2m',
+    'blink': '\033[5m',
+}
+
+# Sci-Fi box characters
+BOX_CHARS = {
+    'tl': '╔', 'tr': '╗', 'bl': '╚', 'br': '╝',
+    'h': '═', 'v': '║',
+    'stl': '┌', 'str': '┐', 'sbl': '└', 'sbr': '┘',
+    'sh': '─', 'sv': '│',
+    'dtl': '╒', 'dtr': '╕', 'dbl': '╘', 'dbr': '╛',
+    'dh': '╤', 'dv': '╥',
 }
 
 def color(text, color_name):
-    return f"{COLORS.get(color_name, '')}{text}{COLORS['reset']}"
+    return f"{COLORS.get(color_name, '')}{text}{COLORS['reset']}}"
 
 def bold(text):
     return f"{COLORS['bold']}{text}{COLORS['reset']}"
+
+def dim(text):
+    return f"{COLORS['dim']}{text}{COLORS['reset']}"
+
+def glow(text, color_name='cyan'):
+    return f"{COLORS['bold']}{COLORS.get(color_name, '')}{text}{COLORS['reset']}"
 
 class Dashboard:
     def __init__(self):
@@ -70,6 +93,7 @@ class Dashboard:
         self.service_status = {}
         self.running = True
         self.refresh_interval = 2  # seconds
+        self.frame_count = 0  # For animations
 
         # Detect platform
         self.platform = self.detect_platform()
@@ -97,7 +121,6 @@ class Dashboard:
     def check_mode(self):
         """Check current mode (unlimited/account)"""
         if self.platform == "windows":
-            # Check if openhop.exe exists and is running
             if self.openhop_exe.exists():
                 try:
                     result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq openhop.exe"], 
@@ -109,7 +132,6 @@ class Dashboard:
                     pass
             self.mode = "account"
         else:
-            # Check if lane shim exists and is the openhop version
             if self.openhop_shim.exists():
                 try:
                     with open(self.openhop_shim, 'r') as f:
@@ -130,7 +152,6 @@ class Dashboard:
                                           capture_output=True, text=True, timeout=5)
                     if "Connected" in result.stdout:
                         self.warp_status = "connected"
-                        # Try to extract IP
                         match = re.search(r'(\d+\.\d+\.\d+\.\d+)', result.stdout)
                         if match:
                             self.egress_ip = match.group(1)
@@ -158,7 +179,6 @@ class Dashboard:
     def check_services(self):
         """Check service status"""
         if self.platform == "windows":
-            # Check openhop process
             try:
                 result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq openhop.exe"],
                                       capture_output=True, text=True)
@@ -166,7 +186,6 @@ class Dashboard:
             except:
                 self.service_status['openhop'] = "unknown"
         elif self.platform == "linux":
-            # Check systemd services
             try:
                 result = subprocess.run(["systemctl", "--user", "is-active", "opencode-unlimited-guard.service"],
                                       capture_output=True, text=True)
@@ -181,7 +200,6 @@ class Dashboard:
             except:
                 self.service_status['keeper'] = "unknown"
         elif self.platform == "macos":
-            # Check launchd agents
             try:
                 result = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
                 self.service_status['launchd'] = "running" if "opencode" in result.stdout else "stopped"
@@ -198,7 +216,6 @@ class Dashboard:
             if not log_file.exists():
                 return
 
-            # Read last 100 lines
             result = subprocess.run(["tail", "-n", "100", str(log_file)],
                                   capture_output=True, text=True)
             
@@ -210,70 +227,95 @@ class Dashboard:
         except Exception as e:
             pass
 
+    def draw_scanline(self):
+        """Draw a subtle scanline effect"""
+        if self.frame_count % 4 == 0:
+            return color('█' * 80, 'dark')
+        return ''
+
     def draw_header(self):
-        """Draw dashboard header"""
+        """Draw sci-fi header"""
+        pulse_char = '◉' if self.frame_count % 4 < 2 else '○'
+        
         header = f"""
-╔═══════════════════════════════════════════════════════════════════════════╗
-║ {bold('🚀 openhop Dashboard'):<73} ║
-║ {f'Platform: {self.platform.upper():<66}'} ║
-║ {f'Mode: {color(self.mode.upper(), "green" if self.mode == "unlimited" else "yellow"):<67}'} ║
-║ {f'Time: {datetime.now().strftime("%Y-%m-%d %H:%M:%S"):<66}'} ║
-╚═══════════════════════════════════════════════════════════════════════════╝
+{color('╔' + '═' * 78 + '╗', 'cyan')}
+{color('║', 'cyan')} {glow('◈ OPENHOP DASHBOARD ◈', 'cyan')}{' ' * 58}{color('║', 'cyan')}
+{color('║', 'cyan')} {dim('─' * 78)}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('SYSTEM', 'magenta')} {dim('├')} Platform: {glow(self.platform.upper(), 'cyan'):{' ' * 58}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('STATUS', 'magenta')} {dim('├')} Mode: {glow(self.mode.upper(), 'green' if self.mode == 'unlimited' else 'yellow'):{' ' * 63}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('CHRONO', 'magenta')} {dim('├')} Time: {color(datetime.now().strftime('%H:%M:%S'), 'cyan')}{color('│', 'cyan')} {color(datetime.now().strftime('%Y-%m-%d'), 'gray'):{' ' * 54}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('SIGNAL', 'magenta')} {dim('├')} {pulse_char} CONNECTED{' ' * 65}{color('║', 'cyan')}
+{color('╚' + '═' * 78 + '╝', 'cyan')}
 """
         return header
 
-    def draw_status(self):
-        """Draw status section"""
-        warp_color = "green" if self.warp_status == "connected" else "red" if self.warp_status == "disconnected" else "yellow"
+    def draw_warp_status(self):
+        """Draw WARP status with sci-fi style"""
+        warp_color = 'green' if self.warp_status == 'connected' else 'red' if self.warp_status == 'disconnected' else 'yellow'
+        status_icon = '●' if self.warp_status == 'connected' else '○' if self.warp_status == 'disconnected' else '?'
         
         status = f"""
-┌─ WARP STATUS ────────────────────────────────────────────────────────────┐
-│ {f'Status: {color(self.warp_status.upper(), warp_color):<60}'} │
-│ {f'Egress IP: {self.egress_ip:<56}'} │
-└──────────────────────────────────────────────────────────────────────────────┘"""
+{color('┌─ [' + 'WARP LINK' + '] ─────────────────────────────────────────────────────', 'blue')}
+{color('│', 'blue')} {dim('├')} STATUS: {glow(status_icon + ' ' + self.warp_status.upper(), warp_color):{' ' * 58}{color('│', 'blue')}
+{color('│', 'blue')} {dim('├')} EGRESS: {color(self.egress_ip, 'cyan'):{' ' * 58}{color('│', 'blue')}
+{color('│', 'blue')} {dim('├')} {'━' * 68}{color('│', 'blue')}
+{color('│', 'blue')} {dim('├')} {color('UPTIME', 'gray')}: {color('ACTIVE', 'green'):{' ' * 60}{color('│', 'blue')}
+{color('└' + '─' * 76 + '┘', 'blue')}
+"""
         return status
 
     def draw_services(self):
-        """Draw services section"""
+        """Draw services with sci-fi style"""
         services = f"""
-┌─ SERVICES ────────────────────────────────────────────────────────────────┐"""
+{color('┌─ [' + 'SERVICES' + '] ────────────────────────────────────────────────────', 'purple')}
+"""
         
         for name, status in self.service_status.items():
-            status_color = "green" if status == "running" or status == "active" else "red" if status == "stopped" or status == "inactive" else "yellow"
-            services += f"\n│ {f'{name.upper()}: {color(status.upper(), status_color):<58}'} │"
+            status_color = 'green' if status in ['running', 'active'] else 'red' if status in ['stopped', 'inactive'] else 'yellow'
+            status_icon = '●' if status in ['running', 'active'] else '○' if status in ['stopped', 'inactive'] else '?'
+            
+            services += f"{color('│', 'purple')} {dim('├')} {color(name.upper(), 'magenta')}: {glow(status_icon + ' ' + status.upper(), status_color):{' ' * 52}{color('│', 'purple')}\n"
         
-        services += "\n└──────────────────────────────────────────────────────────────────────────────┘"
+        services += f"{color('└' + '─' * 76 + '┘', 'purple')}"
         return services
 
     def draw_stats(self):
-        """Draw statistics section"""
+        """Draw statistics with progress bars"""
+        rotation_bar = '█' * min(self.rotation_count, 20) + '░' * max(0, 20 - self.rotation_count)
+        
         stats = f"""
-┌─ STATISTICS ───────────────────────────────────────────────────────────────┐
-│ {f'Rotations today: {self.rotation_count:<54}'} │
-│ {f'Last quota hit: {self.last_quota_hit[:55] if self.last_quota_hit else "None":<55}'} │
-└──────────────────────────────────────────────────────────────────────────────┘"""
+{color('┌─ [' + 'TELEMETRY' + '] ───────────────────────────────────────────────────', 'magenta')}
+{color('│', 'magenta')} {dim('├')} ROTATIONS: {color(str(self.rotation_count), 'cyan'):{' ' * 58}{color('│', 'magenta')}
+{color('│', 'magenta')} {dim('├')} {color(rotation_bar, 'green')}{color('│', 'magenta')}
+{color('│', 'magenta')} {dim('├')} LAST QUOTA: {color(self.last_quota_hit[:45] if self.last_quota_hit else 'NONE', 'yellow'):{' ' * 30}{color('│', 'magenta')}
+{color('└' + '─' * 76 + '┘', 'magenta')}
+"""
         return stats
 
     def draw_controls(self):
-        """Draw controls section"""
+        """Draw controls with sci-fi style"""
         controls = f"""
-┌─ CONTROLS ─────────────────────────────────────────────────────────────────┐
-│ {bold('[H]')} Hop (new IP)        {bold('[D]')} Doctor (health check)  {bold('[Q]')} Quit           │
-│ {bold('[T]')} Toggle mode         {bold('[R]')} Refresh                {bold('[?]')} Help           │
-└──────────────────────────────────────────────────────────────────────────────┘"""
+{color('┌─ [' + 'COMMAND INTERFACE' + '] ────────────────────────────────────────', 'green')}
+{color('│', 'green')} {dim('├')} {color('[H]', 'cyan')} HOP IP  {dim('│')} {color('[D]', 'cyan')} DIAGNOSTIC  {dim('│')} {color('[T]', 'cyan')} TOGGLE MODE{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[R]', 'cyan')} REFRESH  {dim('│')} {color('[Q]', 'cyan')} QUIT  {dim('│')} {color('[?]', 'cyan')} HELP{color('│', 'green')}
+{color('└' + '─' * 76 + '┘', 'green')}
+"""
         return controls
 
     def draw(self):
         """Draw entire dashboard"""
         output = self.draw_header()
-        output += self.draw_status()
+        output += self.draw_warp_status()
         output += self.draw_services()
         output += self.draw_stats()
         output += self.draw_controls()
         
-        # Clear screen and draw
+        # Add scanline effect
+        output += f"\n{self.draw_scanline()}"
+        
         print(self.term.clear)
         print(output)
+        self.frame_count += 1
 
     def refresh(self):
         """Refresh all data"""
@@ -310,28 +352,38 @@ class Dashboard:
         self.mode = new_mode
 
     def show_help(self):
-        """Show help"""
+        """Show sci-fi help"""
         help_text = f"""
-{bold('openhop Dashboard Help')}
+{glow('╔' + '═' * 78 + '╗', 'cyan')}
+{color('║', 'cyan')} {glow('◈ COMMAND MANUAL ◈', 'cyan')}{' ' * 60}{color('║', 'cyan')}
+{color('╚' + '═' * 78 + '╝', 'cyan')}
 
-{bold('Controls:')}
-  [H] Hop         - Force a new IP address
-  [D] Doctor      - Run health check
-  [T] Toggle      - Switch between unlimited/account mode
-  [R] Refresh     - Manually refresh dashboard
-  [Q] Quit        - Exit dashboard
-  [?] Help        - Show this help
+{color('━' * 80, 'gray')}
 
-{bold('Status Indicators:')}
-  {color('GREEN', 'green')}    - Connected/Running/Active
-  {color('RED', 'red')}      - Disconnected/Stopped/Inactive
-  {color('YELLOW', 'yellow')}   - Unknown/Error/Not installed
+{glow('◦ CONTROLS:', 'magenta')}
+  {color('[H]', 'cyan')} HOP         {dim('─')} Force identity rotation
+  {color('[D]', 'cyan')} DIAGNOSTIC  {dim('─')} Run system health check
+  {color('[T]', 'cyan')} TOGGLE      {dim('─'} Switch operation mode
+  {color('[R]', 'cyan')} REFRESH     {dim('─'} Update telemetry
+  {color('[Q]', 'cyan')} QUIT        {dim('─'} Terminate session
+  {color('[?]', 'cyan')} HELP        {dim('─'} Display this manual
 
-{bold('Modes:')}
-  {color('UNLIMITED', 'green')}  - WARP + openhop + auto rotation (free tier)
-  {color('ACCOUNT', 'yellow')}   - Direct connection (paid account)
+{color('━' * 80, 'gray')}
 
-Press any key to continue...
+{glow('◦ STATUS INDICATORS:', 'magenta')}
+  {color('●', 'green')} {color('CONNECTED', 'green')}    {dim('─')} System operational
+  {color('○', 'red')} {color('DISCONNECTED', 'red')} {dim('─'} Link inactive
+  {color('?', 'yellow')} {color('UNKNOWN', 'yellow')}     {dim('─'} Status undetermined
+
+{color('━' * 80, 'gray')}
+
+{glow('◦ OPERATION MODES:', 'magenta')}
+  {color('UNLIMITED', 'green')}  {dim('─')} WARP + auto-rotation protocol
+  {color('ACCOUNT', 'yellow')}   {dim('─'} Direct connection matrix
+
+{color('━' * 80, 'gray')}
+
+{dim('Press any key to return to dashboard...')}
 """
         print(self.term.clear)
         print(help_text)
@@ -346,7 +398,6 @@ Press any key to continue...
             self.draw()
             
             while self.running:
-                # Non-blocking key press check
                 with self.term.cbreak():
                     key = self.term.inkey(timeout=self.refresh_interval)
                 
@@ -366,7 +417,6 @@ Press any key to continue...
                         self.show_help()
                         self.refresh()
                 
-                # Auto refresh
                 self.refresh()
                 self.draw()
                 
@@ -374,7 +424,7 @@ Press any key to continue...
             self.running = False
         finally:
             print(self.term.exit_fullscreen)
-            print(color("\nDashboard closed.", "green"))
+            print(f"\n{color('◈ SESSION TERMINATED ◈', 'cyan')}\n")
 
 def main():
     """Main entry point"""
