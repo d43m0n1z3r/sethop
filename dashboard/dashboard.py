@@ -17,7 +17,28 @@ try:
     from blessed import Terminal
 except ImportError:
     print("Installing blessed for dashboard...")
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "blessed"])
+    installed = False
+    
+    # Try system package manager first (Kali/Debian)
+    try:
+        if sys.platform.startswith('linux'):
+            subprocess.check_call(["sudo", "apt", "install", "-y", "python3-blessed"])
+            installed = True
+    except:
+        pass
+    
+    # Try pipx if system package failed
+    if not installed:
+        try:
+            subprocess.check_call([sys.executable, "-m", "pipx", "install", "blessed"])
+            installed = True
+        except:
+            pass
+    
+    # Fall back to pip with --break-system-packages
+    if not installed:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--break-system-packages", "blessed"])
+    
     from blessed import Terminal
 
 # Colors

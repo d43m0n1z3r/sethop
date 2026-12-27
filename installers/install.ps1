@@ -195,9 +195,17 @@ if (-not (Test-Path $shortcutPath)) {
 
 # Install dashboard
 Write-Info "Installing dashboard..."
-$dashboardScript = "$PSScriptRoot\dashboard.py"
+$dashboardScript = "$PSScriptRoot\..\dashboard\dashboard.py"
 if (Test-Path $dashboardScript) {
     Copy-Item $dashboardScript $openhopDir -Force
+    
+    # Add to PATH via registry
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($userPath -notlike "*$openhopDir*") {
+        [Environment]::SetEnvironmentVariable("Path", "$userPath;$openhopDir", "User")
+        Write-Color "  Added to PATH (restart terminal to use)" "Yellow"
+    }
+    
     Write-Success "Dashboard installed"
 } else {
     Write-Color "  Dashboard script not found in install directory" "Yellow"

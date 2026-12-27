@@ -742,16 +742,19 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 
 ```
 openhop-setup/
-├── install.sh          # Linux/macOS installer
-├── install.ps1         # Windows installer
-├── toggle.sh           # Linux/macOS mode toggle
-├── toggle.ps1          # Windows mode toggle
-├── dashboard.py        # Interactive CLI dashboard (Python)
-├── dashboard           # Dashboard launcher (Linux/macOS)
-├── dashboard.bat       # Dashboard launcher (Windows)
-├── README.md           # User documentation
-├── DOCUMENTATION.md    # This file
-├── LICENSE             # MIT license
+├── installers/         # Installation scripts
+│   ├── install.sh      # Linux/macOS installer
+│   ├── install.ps1     # Windows installer
+│   ├── toggle.sh       # Linux/macOS mode toggle
+│   └── toggle.ps1      # Windows mode toggle
+├── dashboard/          # Interactive dashboard
+│   ├── dashboard.py    # Python TUI dashboard
+│   ├── dashboard-launcher.sh  # Linux/macOS launcher
+│   └── dashboard.bat    # Windows launcher
+├── docs/               # Documentation
+│   ├── README.md       # User documentation
+│   ├── DOCUMENTATION.md # Technical documentation
+│   └── LICENSE         # MIT license
 └── .git/               # Git repository
 ```
 

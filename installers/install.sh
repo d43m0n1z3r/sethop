@@ -235,12 +235,30 @@ fi
 # Install dashboard
 say "Installing dashboard..."
 DASHBOARD_DIR="$HOME/.local/share/opencode-unlimited"
+mkdir -p "$DASHBOARD_DIR"
+
 if [ ! -f "$DASHBOARD_DIR/dashboard.py" ]; then
-    # Download dashboard from GitHub (or copy from install directory)
-    cp "$(dirname "$0")/dashboard.py" "$DASHBOARD_DIR/dashboard.py" 2>/dev/null || true
-    chmod +x "$DASHBOARD_DIR/dashboard.py"
-    ok "Dashboard installed"
+    # Copy dashboard from install directory
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -f "$SCRIPT_DIR/../dashboard/dashboard.py" ]; then
+        cp "$SCRIPT_DIR/../dashboard/dashboard.py" "$DASHBOARD_DIR/dashboard.py"
+        chmod +x "$DASHBOARD_DIR/dashboard.py"
+        
+        # Create symlink in ~/.local/bin
+        mkdir -p "$HOME/.local/bin"
+        ln -sf "$DASHBOARD_DIR/dashboard.py" "$HOME/.local/bin/opencode-dashboard"
+        chmod +x "$HOME/.local/bin/opencode-dashboard"
+        ok "Dashboard installed"
+    else
+        say "  Dashboard not found in install directory"
+    fi
 else
+    # Ensure symlink exists
+    mkdir -p "$HOME/.local/bin"
+    if [ ! -L "$HOME/.local/bin/opencode-dashboard" ]; then
+        ln -sf "$DASHBOARD_DIR/dashboard.py" "$HOME/.local/bin/opencode-dashboard"
+        chmod +x "$HOME/.local/bin/opencode-dashboard"
+    fi
     ok "Dashboard already installed"
 fi
 
