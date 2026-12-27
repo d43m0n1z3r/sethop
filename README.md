@@ -4,28 +4,28 @@ Automated installer for openhop on Debian/Ubuntu/Kali Linux.
 
 ## Options
 
-### --no-lane (WARP-only mode)
+### --no-warp (No routing mode)
 
-Skip the lane shim installation. You get WARP's `/64` rotation but no edge pinning. Use this if:
-- You don't want opencode wrapped in the lane shim
-- You want to manage WARP manually with `HTTP_PROXY`
-- You just want the WARP `/64` rotation without openhop's automation
+Skip WARP installation and the lane shim entirely. Use this if:
+- You have a paid OpenCode account (no quota limits)
+- You don't need routing or rotation
+- You want to use your normal network connection
 
-With `--no-lane`:
-- WARP is installed and running
-- No lane shim is installed (`~/.local/bin/opencode` is untouched)
-- Set `HTTP_PROXY=http://127.0.0.1:40000 HTTPS_PROXY=http://127.0.0.1:40000` manually
-- No automatic quota detection or rotation
+With `--no-warp`:
+- No WARP is installed
+- No lane shim is installed
+- opencode uses your normal network
+- No systemd services are created
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --no-lane
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --no-warp
 ```
 
 ## Installation modes
 
 ### Full install (default)
 
-Installs WARP + openhop lane shim + systemd services. This is the complete setup:
+Installs WARP + openhop lane shim + systemd services. This is the complete setup for free-tier OpenCode:
 
 - **WARP** — `/64` rotation via Cloudflare
 - **Lane shim** — edge pinning + automatic quota detection
@@ -36,37 +36,35 @@ Run:
 curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
 ```
 
-### WARP-only mode (--no-lane)
+### No routing mode (--no-warp)
 
-Installs WARP only, skips the lane shim. You get:
+Skips all routing and automation. Use this if you have a paid OpenCode account:
 
-- **WARP** — `/64` rotation
-- **No edge pinning** — DNS round-robin as normal
-- **No automatic rotation** — you manage when to switch IPs
-- **No systemd services** — WARP runs normally via Cloudflare One Client
+- **No WARP** — uses your normal network
+- **No lane shim** — opencode runs normally
+- **No services** — nothing to manage
 
 Run:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --no-lane
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --no-warp
 ```
 
-Then use WARP manually:
+Then just run opencode normally:
 ```bash
-export HTTP_PROXY=http://127.0.1:40000 HTTPS_PROXY=http://127.0.1:40000
 opencode
 ```
 
 **Which to choose?**
-- **Full install** — "set and forget", automatic everything
-- **WARP-only** — more control, manual rotation, no automation
+- **Full install** — free-tier OpenCode, automatic quota rotation
+- **No routing** — paid OpenCode account, no quota limits
 
 ## Requirements
 
 - Linux with systemd (Debian/Ubuntu/Kali/Arch/openSUSE)
 - Python 3
 - curl
-- `/dev/net/tun` (TUN device — for WARP)
-- sudo access (for system-level changes)
+- `/dev/net/tun` (TUN device — for WARP, not needed with --no-warp)
+- sudo access (for system-level changes, not needed with --no-warp)
 
 ## Quick install
 
@@ -144,9 +142,8 @@ sudo rm /etc/apt/sources.list.d/cloudflare-client.list
 sudo rm /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
 ```
 
-If you installed with `--no-lane` (WARP-only mode):
-- Just remove WARP as above — no lane shim was installed
-- No systemd services to remove
+If you installed with `--no-warp` (no routing mode):
+- Nothing was installed — no cleanup needed
 
 ## License
 

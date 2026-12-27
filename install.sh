@@ -9,15 +9,15 @@
 #   curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
 #
 # Options:
-#   --no-lane  Skip the lane shim (opencode won't be wrapped - you get WARP
-#             /64 rotation but no edge pinning)
+#   --no-warp  Skip WARP installation and lane shim (for paid OpenCode accounts
+#             that don't need routing/rotation)
 #
 # Or download and run:
 #   chmod +x install.sh
 #   ./install.sh
-#   ./install.sh --no-lane  # skip lane shim
+#   ./install.sh --no-warp  # skip WARP and lane shim
 
-INSTALL_LANE=true
+INSTALL_WARP=true
 
 set -e
 
@@ -34,11 +34,11 @@ die() { bad "$*"; exit 1; }
 # Parse arguments
 for arg in "$@"; do
     case "$arg" in
-        --no-lane)
-            INSTALL_LANE=false
+        --no-warp)
+            INSTALL_WARP=false
             ;;
         *)
-            die "Unknown argument: $arg. Use --no-lane to skip lane shim"
+            die "Unknown argument: $arg. Use --no-warp to skip WARP installation"
             ;;
     esac
 done
@@ -70,7 +70,18 @@ command -v apt-get >/dev/null 2>&1 && PKR=apt
 [ -z "$PKR" ] && die "no supported package manager found (apt/dnf/pacman/zypper)"
 ok "Package manager: $PKR"
 
-# ---------------------------------------------------------------- install Cloudflare WARP
+# ---------------------------------------------------------------- install Cloudflare WARP (skip if --no-warp)
+if [ "$INSTALL_WARP" = false ]; then
+    say "Skipping WARP installation (--no-warp flag)"
+    say ""
+    say "No routing mode: for paid OpenCode accounts that don't need quota rotation"
+    say "opencode will use your normal network connection"
+    say ""
+    say "=================================================="
+    ok "Setup complete (no routing)!"
+    say "=================================================="
+    exit 0
+fi
 say "Installing Cloudflare WARP..."
 
 if command -v warp-cli >/dev/null 2>&1; then
@@ -101,24 +112,6 @@ else
     unzip -q openhop-source.zip
     rm openhop-source.zip
     ok "openhop source downloaded"
-fi
-
-# ---------------------------------------------------------------- skip lane if requested
-if [ "$INSTALL_LANE" = false ]; then
-    say "Skipping lane shim installation (--no-lane flag)"
-    say ""
-    say "WARP-only mode: you get /64 rotation but no edge pinning"
-    say "To use WARP, set: export HTTP_PROXY=http://127.0.0.1:40000 HTTPS_PROXY=http://127.0.0.1:40000"
-    say ""
-    say "Verification:"
-    command -v warp-cli >/dev/null 2>&1 || die "warp-cli not found"
-    systemctl is-active --quiet warp-svc.service || die "WARP service not running - start Cloudflare One Client"
-    ok "WARP verified - you can set HTTP_PROXY manually"
-    say ""
-    say "=================================================="
-    ok "Installation complete (WARP only mode)!"
-    say "=================================================="
-    exit 0
 fi
 
 # ---------------------------------------------------------------- run openhop installer
