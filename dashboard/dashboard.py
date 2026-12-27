@@ -62,27 +62,17 @@ COLORS = {
 
 RESET = COLORS['reset']
 
-# Sci-Fi box characters
-BOX_CHARS = {
-    'tl': '╔', 'tr': '╗', 'bl': '╚', 'br': '╝',
-    'h': '═', 'v': '║',
-    'stl': '┌', 'str': '┐', 'sbl': '└', 'sbr': '┘',
-    'sh': '─', 'sv': '│',
-    'dtl': '╒', 'dtr': '╕', 'dbl': '╘', 'dbr': '╛',
-    'dh': '╤', 'dv': '╥',
-}
-
 def color(text, color_name):
-    return f"{COLORS.get(color_name, '')}{text}{RESET}"
+    return COLORS.get(color_name, '') + text + RESET
 
 def bold(text):
-    return f"{COLORS['bold']}{text}{RESET}"
+    return COLORS['bold'] + text + RESET
 
 def dim(text):
-    return f"{COLORS['dim']}{text}{RESET}"
+    return COLORS['dim'] + text + RESET
 
 def glow(text, color_name='cyan'):
-    return f"{COLORS['bold']}{COLORS.get(color_name, '')}{text}{RESET}"
+    return COLORS['bold'] + COLORS.get(color_name, '') + text + RESET
 
 class Dashboard:
     def __init__(self):
@@ -240,19 +230,37 @@ class Dashboard:
         pulse_char = '◉' if self.frame_count % 4 < 2 else '○'
         time_str = datetime.now().strftime('%H:%M:%S')
         date_str = datetime.now().strftime('%Y-%m-%d')
-        platform_str = glow(self.platform.upper(), 'cyan')
-        mode_str = glow(self.mode.upper(), 'green' if self.mode == 'unlimited' else 'yellow')
+        platform_str = self.platform.upper()
+        mode_str = self.mode.upper()
         
-        header = f"""
-{color('╔' + '═' * 78 + '╗', 'cyan')}
-{color('║', 'cyan')} {glow('◈ OPENHOP DASHBOARD ◈', 'cyan')}{' ' * 58}{color('║', 'cyan')}
-{color('║', 'cyan')} {dim('─' * 78)}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('SYSTEM', 'magenta')} {dim('├')} Platform: {platform_str:{' ' * 58}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('STATUS', 'magenta')} {dim('├')} Mode: {mode_str:{' ' * 63}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('CHRONO', 'magenta')} {dim('├')} Time: {color(time_str, 'cyan')}{color('│', 'cyan')} {color(date_str, 'gray'):{' ' * 54}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('SIGNAL', 'magenta')} {dim('├')} {pulse_char} CONNECTED{' ' * 65}{color('║', 'cyan')}
-{color('╚' + '═' * 78 + '╝', 'cyan')}
-"""
+        box_top = color('╔' + '═' * 78 + '╗', 'cyan')
+        box_cyan = color('║', 'cyan')
+        box_bottom = color('╚' + '═' * 78 + '╝', 'cyan')
+        dim_line = dim('─' * 78)
+        dim_pipe = dim('├')
+        
+        # Pre-color all the things
+        title = glow('◈ OPENHOP DASHBOARD ◈', 'cyan')
+        system_label = color('SYSTEM', 'magenta')
+        status_label = color('STATUS', 'magenta')
+        chrono_label = color('CHRONO', 'magenta')
+        signal_label = color('SIGNAL', 'magenta')
+        platform_colored = glow(platform_str, 'cyan')
+        mode_colored = glow(mode_str, 'green' if self.mode == 'unlimited' else 'yellow')
+        time_colored = color(time_str, 'cyan')
+        date_colored = color(date_str, 'gray')
+        pipe_colored = color('│', 'cyan')
+        
+        header = (
+            box_top + "\n" +
+            box_cyan + " " + title + " " * 58 + box_cyan + "\n" +
+            box_cyan + " " + dim_line + box_cyan + "\n" +
+            box_cyan + " " + system_label + " " + dim_pipe + " Platform: " + platform_colored + " " * 58 + box_cyan + "\n" +
+            box_cyan + " " + status_label + " " + dim_pipe + " Mode: " + mode_colored + " " * 63 + box_cyan + "\n" +
+            box_cyan + " " + chrono_label + " " + dim_pipe + " Time: " + time_colored + pipe_colored + " " + date_colored + " " * 54 + box_cyan + "\n" +
+            box_cyan + " " + signal_label + " " + dim_pipe + " " + pulse_char + " CONNECTED" + " " * 65 + box_cyan + "\n" +
+            box_bottom
+        )
         return header
 
     def draw_warp_status(self):
@@ -260,54 +268,96 @@ class Dashboard:
         warp_color = 'green' if self.warp_status == 'connected' else 'red' if self.warp_status == 'disconnected' else 'yellow'
         status_icon = '●' if self.warp_status == 'connected' else '○' if self.warp_status == 'disconnected' else '?'
         
-        status = f"""
-{color('┌─ [' + 'WARP LINK' + '] ─────────────────────────────────────────────────────', 'blue')}
-{color('│', 'blue')} {dim('├')} STATUS: {glow(status_icon + ' ' + self.warp_status.upper(), warp_color):{' ' * 58}{color('│', 'blue')}
-{color('│', 'blue')} {dim('├')} EGRESS: {color(self.egress_ip, 'cyan'):{' ' * 58}{color('│', 'blue')}
-{color('│', 'blue')} {dim('├')} {'━' * 68}{color('│', 'blue')}
-{color('│', 'blue')} {dim('├')} {color('UPTIME', 'gray')}: {color('ACTIVE', 'green'):{' ' * 60}{color('│', 'blue')}
-{color('└' + '─' * 76 + '┘', 'blue')}
-"""
+        box_top = color('┌─ [' + 'WARP LINK' + '] ─────────────────────────────────────────────────────', 'blue')
+        box_bottom = color('└' + '─' * 76 + '┘', 'blue')
+        box_blue = color('│', 'blue')
+        dim_pipe = dim('├')
+        
+        status_text = glow(status_icon + ' ' + self.warp_status.upper(), warp_color)
+        egress_text = color(self.egress_ip, 'cyan')
+        line = dim('━' * 68)
+        uptime_label = color('UPTIME', 'gray')
+        uptime_value = color('ACTIVE', 'green')
+        
+        status = (
+            box_top + "\n" +
+            box_blue + " " + dim_pipe + " STATUS: " + status_text + " " * 58 + box_blue + "\n" +
+            box_blue + " " + dim_pipe + " EGRESS: " + egress_text + " " * 58 + box_blue + "\n" +
+            box_blue + " " + dim_pipe + " " + line + box_blue + "\n" +
+            box_blue + " " + dim_pipe + " " + uptime_label + ": " + uptime_value + " " * 60 + box_blue + "\n" +
+            box_bottom
+        )
         return status
 
     def draw_services(self):
         """Draw services with sci-fi style"""
-        services = f"""
-{color('┌─ [' + 'SERVICES' + '] ────────────────────────────────────────────────────', 'purple')}
-"""
+        box_top = color('┌─ [' + 'SERVICES' + '] ────────────────────────────────────────────────────', 'purple')
+        box_bottom = color('└' + '─' * 76 + '┘', 'purple')
+        box_purple = color('│', 'purple')
+        dim_pipe = dim('├')
+        
+        services = box_top + "\n"
         
         for name, status in self.service_status.items():
             status_color = 'green' if status in ['running', 'active'] else 'red' if status in ['stopped', 'inactive'] else 'yellow'
             status_icon = '●' if status in ['running', 'active'] else '○' if status in ['stopped', 'inactive'] else '?'
             
-            services += f"{color('│', 'purple')} {dim('├')} {color(name.upper(), 'magenta')}: {glow(status_icon + ' ' + status.upper(), status_color):{' ' * 52}{color('│', 'purple')}\n"
+            name_label = color(name.upper(), 'magenta')
+            status_text = glow(status_icon + ' ' + status.upper(), status_color)
+            
+            services += box_purple + " " + dim_pipe + " " + name_label + ": " + status_text + " " * 52 + box_purple + "\n"
         
-        services += f"{color('└' + '─' * 76 + '┘', 'purple')}"
+        services += box_bottom
         return services
 
     def draw_stats(self):
         """Draw statistics with progress bars"""
         rotation_bar = '█' * min(self.rotation_count, 20) + '░' * max(0, 20 - self.rotation_count)
         
-        stats = f"""
-{color('┌─ [' + 'TELEMETRY' + '] ───────────────────────────────────────────────────', 'magenta')}
-{color('│', 'magenta')} {dim('├')} ROTATIONS: {color(str(self.rotation_count), 'cyan'):{' ' * 58}{color('│', 'magenta')}
-{color('│', 'magenta')} {dim('├')} {color(rotation_bar, 'green')}{color('│', 'magenta')}
-{color('│', 'magenta')} {dim('├')} LAST QUOTA: {color(self.last_quota_hit[:45] if self.last_quota_hit else 'NONE', 'yellow'):{' ' * 30}{color('│', 'magenta')}
-{color('└' + '─' * 76 + '┘', 'magenta')}
-"""
+        box_top = color('┌─ [' + 'TELEMETRY' + '] ───────────────────────────────────────────────────', 'magenta')
+        box_bottom = color('└' + '─' * 76 + '┘', 'magenta')
+        box_magenta = color('│', 'magenta')
+        dim_pipe = dim('├')
+        
+        rotation_text = color(str(self.rotation_count), 'cyan')
+        bar_colored = color(rotation_bar, 'green')
+        quota_text = color(self.last_quota_hit[:45] if self.last_quota_hit else 'NONE', 'yellow')
+        
+        stats = (
+            box_top + "\n" +
+            box_magenta + " " + dim_pipe + " ROTATIONS: " + rotation_text + " " * 58 + box_magenta + "\n" +
+            box_magenta + " " + dim_pipe + " " + bar_colored + box_magenta + "\n" +
+            box_magenta + " " + dim_pipe + " LAST QUOTA: " + quota_text + " " * 30 + box_magenta + "\n" +
+            box_bottom
+        )
         return stats
 
     def draw_controls(self):
         """Draw controls with sci-fi style"""
-        controls = f"""
-{color('┌─ [' + 'COMMAND INTERFACE' + '] ────────────────────────────────────────', 'green')}
-{color('│', 'green')} {dim('├')} {color('[H]', 'cyan')} HOP     {dim('│')} {color('[D]', 'cyan')} DIAGNOSTIC {dim('│')} {color('[T]', 'cyan')} TOGGLE MODE{color('│', 'green')}
-{color('│', 'green')} {dim('├')} {color('[C]', 'cyan')} CONNECT {dim('│')} {color('[S]', 'cyan')} DISCONNECT{dim('│')} {color('[R]', 'cyan')} REFRESH{color('│', 'green')}
-{color('│', 'green')} {dim('├')} {color('[1]', 'cyan')} START SV{dim('│')} {color('[0]', 'cyan')} STOP SV    {dim('│')} {color('[?]', 'cyan')} HELP{color('│', 'green')}
-{color('│', 'green')} {dim('├')} {color('[Q]', 'cyan')} QUIT{color('│', 'green')}
-{color('└' + '─' * 76 + '┘', 'green')}
-"""
+        box_top = color('┌─ [' + 'COMMAND INTERFACE' + '] ────────────────────────────────────────', 'green')
+        box_bottom = color('└' + '─' * 76 + '┘', 'green')
+        box_green = color('│', 'green')
+        dim_pipe = dim('├')
+        
+        h_key = color('[H]', 'cyan')
+        d_key = color('[D]', 'cyan')
+        t_key = color('[T]', 'cyan')
+        c_key = color('[C]', 'cyan')
+        s_key = color('[S]', 'cyan')
+        r_key = color('[R]', 'cyan')
+        one_key = color('[1]', 'cyan')
+        zero_key = color('[0]', 'cyan')
+        q_key = color('[Q]', 'cyan')
+        help_key = color('[?]', 'cyan')
+        
+        controls = (
+            box_top + "\n" +
+            box_green + " " + dim_pipe + " " + h_key + " HOP     " + dim_pipe + " " + d_key + " DIAGNOSTIC " + dim_pipe + " " + t_key + " TOGGLE MODE" + box_green + "\n" +
+            box_green + " " + dim_pipe + " " + c_key + " CONNECT " + dim_pipe + " " + s_key + " DISCONNECT" + dim_pipe + " " + r_key + " REFRESH" + box_green + "\n" +
+            box_green + " " + dim_pipe + " " + one_key + " START SV" + dim_pipe + " " + zero_key + " STOP SV    " + dim_pipe + " " + help_key + " HELP" + box_green + "\n" +
+            box_green + " " + dim_pipe + " " + q_key + " QUIT" + box_green + "\n" +
+            box_bottom
+        )
         return controls
 
     def draw(self):
@@ -319,7 +369,7 @@ class Dashboard:
         output += self.draw_controls()
         
         # Add scanline effect
-        output += f"\n{self.draw_scanline()}"
+        output += "\n" + self.draw_scanline()
         
         print(self.term.clear)
         print(output)
@@ -418,49 +468,56 @@ class Dashboard:
 
     def show_help(self):
         """Show sci-fi help"""
-        help_text = f"""
-{glow('╔' + '═' * 78 + '╗', 'cyan')}
-{color('║', 'cyan')} {glow('◈ COMMAND MANUAL ◈', 'cyan')}{' ' * 60}{color('║', 'cyan')}
-{color('╚' + '═' * 78 + '╝', 'cyan')}
-
-{color('━' * 80, 'gray')}
-
-{glow('◦ CONTROLS:', 'magenta')}
-  {color('[H]', 'cyan')} HOP         {dim('─')} Force identity rotation
-  {color('[D]', 'cyan')} DIAGNOSTIC  {dim('─')} Run system health check
-  {color('[T]', 'cyan')} TOGGLE      {dim('─'} Switch operation mode
-  {color('[C]', 'cyan')} CONNECT     {dim('─'} Start Cloudflare WARP
-  {color('[S]', 'cyan')} DISCONNECT  {dim('─'} Stop Cloudflare WARP
-  {color('[1]', 'cyan')} START SV    {dim('─'} Start openhop services (auto-rotation)
-  {color('[0]', 'cyan')} STOP SV     {dim('─'} Stop openhop services (disable auto)
-  {color('[R]', 'cyan')} REFRESH     {dim('─'} Update telemetry
-  {color('[Q]', 'cyan')} QUIT        {dim('─'} Terminate session
-  {color('[?]', 'cyan')} HELP        {dim('─'} Display this manual
-
-{color('━' * 80, 'gray')}
-
-{glow('◦ STATUS INDICATORS:', 'magenta')}
-  {color('●', 'green')} {color('CONNECTED', 'green')}    {dim('─')} System operational
-  {color('○', 'red')} {color('DISCONNECTED', 'red')} {dim('─'} Link inactive
-  {color('?', 'yellow')} {color('UNKNOWN', 'yellow')}     {dim('─'} Status undetermined
-
-{color('━' * 80, 'gray')}
-
-{glow('◦ OPERATION MODES:', 'magenta')}
-  {color('UNLIMITED', 'green')}  {dim('─')} WARP + auto-rotation protocol
-  {color('ACCOUNT', 'yellow')}   {dim('─'} Direct connection matrix
-
-{color('━' * 80, 'gray')}
-
-{glow('◦ SERVICE CONTROL:', 'magenta')}
-  {color('STOP SV', 'red')} {dim('─')} Disables automatic quota rotation and continuation
-  {color('START SV', 'green')} {dim('─'} Enables automatic quota rotation
-  {dim('Use STOP SV when you want to control OpenCode manually')}
-
-{color('━' * 80, 'gray')}
-
-{dim('Press any key to return to dashboard...')}
-"""
+        box_top = glow('╔' + '═' * 78 + '╗', 'cyan')
+        box_cyan = color('║', 'cyan')
+        box_bottom = color('╚' + '═' * 78 + '╝', 'cyan')
+        title = glow('◈ COMMAND MANUAL ◈', 'cyan')
+        divider = color('━' * 80, 'gray')
+        
+        h_key = color('[H]', 'cyan')
+        d_key = color('[D]', 'cyan')
+        t_key = color('[T]', 'cyan')
+        c_key = color('[C]', 'cyan')
+        s_key = color('[S]', 'cyan')
+        one_key = color('[1]', 'cyan')
+        zero_key = color('[0]', 'cyan')
+        r_key = color('[R]', 'cyan')
+        q_key = color('[Q]', 'cyan')
+        help_key = color('[?]', 'cyan')
+        
+        help_text = (
+            box_top + "\n" +
+            box_cyan + " " + title + " " * 60 + box_cyan + "\n" +
+            box_bottom + "\n\n" +
+            divider + "\n\n" +
+            glow('◦ CONTROLS:', 'magenta') + "\n" +
+            "  " + h_key + " HOP         " + dim('─') + " Force identity rotation\n" +
+            "  " + d_key + " DIAGNOSTIC  " + dim('─') + " Run system health check\n" +
+            "  " + t_key + " TOGGLE      " + dim('─') + " Switch operation mode\n" +
+            "  " + c_key + " CONNECT     " + dim('─') + " Start Cloudflare WARP\n" +
+            "  " + s_key + " DISCONNECT  " + dim('─') + " Stop Cloudflare WARP\n" +
+            "  " + one_key + " START SV    " + dim('─') + " Start openhop services (auto-rotation)\n" +
+            "  " + zero_key + " STOP SV     " + dim('─') + " Stop openhop services (disable auto)\n" +
+            "  " + r_key + " REFRESH     " + dim('─') + " Update telemetry\n" +
+            "  " + q_key + " QUIT        " + dim('─') + " Terminate session\n" +
+            "  " + help_key + " HELP        " + dim('─') + " Display this manual\n\n" +
+            divider + "\n\n" +
+            glow('◦ STATUS INDICATORS:', 'magenta') + "\n" +
+            "  " + color('●', 'green') + " " + color('CONNECTED', 'green') + "    " + dim('─') + " System operational\n" +
+            "  " + color('○', 'red') + " " + color('DISCONNECTED', 'red') + " " + dim('─') + " Link inactive\n" +
+            "  " + color('?', 'yellow') + " " + color('UNKNOWN', 'yellow') + "     " + dim('─') + " Status undetermined\n\n" +
+            divider + "\n\n" +
+            glow('◦ OPERATION MODES:', 'magenta') + "\n" +
+            "  " + color('UNLIMITED', 'green') + "  " + dim('─') + " WARP + auto-rotation protocol\n" +
+            "  " + color('ACCOUNT', 'yellow') + "   " + dim('─') + " Direct connection matrix\n\n" +
+            divider + "\n\n" +
+            glow('◦ SERVICE CONTROL:', 'magenta') + "\n" +
+            "  " + color('STOP SV', 'red') + " " + dim('─') + " Disables automatic quota rotation and continuation\n" +
+            "  " + color('START SV', 'green') + " " + dim('─') + " Enables automatic quota rotation\n" +
+            "  " + dim('Use STOP SV when you want to control OpenCode manually') + "\n\n" +
+            divider + "\n\n" +
+            dim('Press any key to return to dashboard...') + "\n"
+        )
         print(self.term.clear)
         print(help_text)
         self.term.inkey()
@@ -508,7 +565,7 @@ class Dashboard:
             self.running = False
         finally:
             print(self.term.exit_fullscreen)
-            print(f"\n{color('◈ SESSION TERMINATED ◈', 'cyan')}\n")
+            print("\n" + color('◈ SESSION TERMINATED ◈', 'cyan') + "\n")
 
 def main():
     """Main entry point"""
