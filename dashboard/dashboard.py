@@ -297,7 +297,8 @@ class Dashboard:
         controls = f"""
 {color('┌─ [' + 'COMMAND INTERFACE' + '] ────────────────────────────────────────', 'green')}
 {color('│', 'green')} {dim('├')} {color('[H]', 'cyan')} HOP IP  {dim('│')} {color('[D]', 'cyan')} DIAGNOSTIC  {dim('│')} {color('[T]', 'cyan')} TOGGLE MODE{color('│', 'green')}
-{color('│', 'green')} {dim('├')} {color('[R]', 'cyan')} REFRESH  {dim('│')} {color('[Q]', 'cyan')} QUIT  {dim('│')} {color('[?]', 'cyan')} HELP{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[C]', 'cyan')} CONNECT {dim('│')} {color('[S]', 'cyan')} DISCONNECT {dim('│')} {color('[R]', 'cyan')} REFRESH{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[Q]', 'cyan')} QUIT    {dim('│')} {color('[?]', 'cyan')} HELP{color('│', 'green')}
 {color('└' + '─' * 76 + '┘', 'green')}
 """
         return controls
@@ -351,6 +352,30 @@ class Dashboard:
             subprocess.run(["./toggle.sh", new_mode])
         self.mode = new_mode
 
+    def warp_connect(self):
+        """Connect/start WARP"""
+        try:
+            if self.platform == "windows":
+                if self.warp_cli.exists():
+                    subprocess.run([str(self.warp_cli), "connect"], capture_output=True)
+            else:
+                if self.warp_cli.exists():
+                    subprocess.run(["warp-cli", "connect"], capture_output=True)
+        except Exception as e:
+            pass
+
+    def warp_disconnect(self):
+        """Disconnect/stop WARP"""
+        try:
+            if self.platform == "windows":
+                if self.warp_cli.exists():
+                    subprocess.run([str(self.warp_cli), "disconnect"], capture_output=True)
+            else:
+                if self.warp_cli.exists():
+                    subprocess.run(["warp-cli", "disconnect"], capture_output=True)
+        except Exception as e:
+            pass
+
     def show_help(self):
         """Show sci-fi help"""
         help_text = f"""
@@ -362,8 +387,10 @@ class Dashboard:
 
 {glow('◦ CONTROLS:', 'magenta')}
   {color('[H]', 'cyan')} HOP         {dim('─')} Force identity rotation
-  {color('[D]', 'cyan')} DIAGNOSTIC  {dim('─')} Run system health check
+  {color('[D]', 'cyan')} DIAGNOSTIC  {dim('─'} Run system health check
   {color('[T]', 'cyan')} TOGGLE      {dim('─'} Switch operation mode
+  {color('[C]', 'cyan')} CONNECT     {dim('─'} Start Cloudflare WARP
+  {color('[S]', 'cyan')} DISCONNECT  {dim('─'} Stop Cloudflare WARP
   {color('[R]', 'cyan')} REFRESH     {dim('─'} Update telemetry
   {color('[Q]', 'cyan')} QUIT        {dim('─'} Terminate session
   {color('[?]', 'cyan')} HELP        {dim('─'} Display this manual
@@ -411,6 +438,10 @@ class Dashboard:
                         self.doctor()
                     elif key == 't':
                         self.toggle_mode()
+                    elif key == 'c':
+                        self.warp_connect()
+                    elif key == 's':
+                        self.warp_disconnect()
                     elif key == 'r':
                         self.refresh()
                     elif key == '?':
