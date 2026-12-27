@@ -10,6 +10,7 @@
   <a href="#quick-start"><img alt="Stack" src="https://img.shields.io/badge/stack-Python%203%20%C2%B7%20Bash%20%C2%B7%20PowerShell-19191b?style=flat-square&labelColor=0f0f10&color=7497b8" /></a>
   <a href="https://one.one.one.one/"><img alt="Tunnel" src="https://img.shields.io/badge/tunnel-Cloudflare%20WARP-19191b?style=flat-square&labelColor=0f0f10&color=ffaf5f" /></a>
   <a href="docs/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-19191b?style=flat-square&labelColor=0f0f10&color=949494" /></a>
+  <a href="https://github.com/d43m0n1z3r/sethop"><img alt="GitHub" src="https://img.shields.io/badge/github-d43m0n1z3r%2Fsethop-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
   <a href="https://openhop.cfd"><img alt="Upstream" src="https://img.shields.io/badge/upstream-openhop.cfd-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
 </p>
 
@@ -87,13 +88,26 @@ Or install without routing (for paid OpenCode accounts):
 ./installers/install.sh --account
 ```
 
-Remote one-liner (replace `<user>/<repo>` with your fork):
+Remote one-liner:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash
+```
+
+Account mode (no routing):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash -s -- --account
 ```
 
 ### Windows (Administrator PowerShell)
+
+```powershell
+curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Or from a local checkout:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File installers\install.ps1

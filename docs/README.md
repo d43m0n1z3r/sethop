@@ -91,7 +91,7 @@ Switch between unlimited and account modes anytime:
 
 ```powershell
 # Download the installer
-curl -o install.ps1 https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.ps1
+curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.ps1
 
 # Run it (right-click -> Run with PowerShell)
 powershell -ExecutionPolicy Bypass -File installers\install.ps1
@@ -129,7 +129,7 @@ powershell -ExecutionPolicy Bypass -File installers\install.ps1 -Account
 #### Quick Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash
 ```
 
 Or download and run:
@@ -141,7 +141,7 @@ chmod +x installers/install.sh
 #### Account Mode
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash -- --account
+curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash -s -- --account
 ```
 
 #### What Gets Installed
@@ -171,7 +171,7 @@ opencode
 
 ```bash
 # Install with Homebrew (recommended)
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash
 ```
 
 Or download and run:
@@ -183,7 +183,7 @@ chmod +x installers/install.sh
 #### Account Mode
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash -- --account
+curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash -s -- --account
 ```
 
 #### What Gets Installed

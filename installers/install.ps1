@@ -70,8 +70,25 @@ function Install-Dashboard([string]$OpenhopDir, [string]$ScriptDir) {
     $srcDash = if ($ScriptDir) { Join-Path $ScriptDir "..\dashboard\dashboard.py" } else { $null }
     $srcToggle = if ($ScriptDir) { Join-Path $ScriptDir "toggle.ps1" } else { $null }
 
+    $repoRawBase = "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main"
+    $destDash = Join-Path $OpenhopDir "dashboard.py"
+    $destToggle = Join-Path $OpenhopDir "toggle.ps1"
+    $dashReady = $false
+
     if ($srcDash -and (Test-Path $srcDash)) {
-        Copy-Item $srcDash (Join-Path $OpenhopDir "dashboard.py") -Force
+        Copy-Item $srcDash $destDash -Force
+        $dashReady = $true
+    } else {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri "$repoRawBase/dashboard/dashboard.py" -OutFile $destDash -UseBasicParsing
+            $dashReady = $true
+        } catch {
+            Write-Warn "Could not download dashboard.py: $_"
+        }
+    }
+
+    if ($dashReady) {
         # Create sethop-dash.cmd wrapper so the command works from any terminal
         $cmdWrapper = @"
 @echo off
@@ -91,12 +108,20 @@ exit /b 1
         Set-Content -Path (Join-Path $OpenhopDir "sethop-dash.cmd") -Value $cmdWrapper -Encoding ASCII
         Write-Ok "Dashboard installed -> $OpenhopDir\sethop-dash.cmd"
     } else {
-        Write-Warn "dashboard.py not found relative to installer; skipped"
+        Write-Warn "dashboard.py not found and download failed; skipped"
     }
 
     if ($srcToggle -and (Test-Path $srcToggle)) {
-        Copy-Item $srcToggle (Join-Path $OpenhopDir "toggle.ps1") -Force
-        Write-Ok "Toggle script installed -> $OpenhopDir\toggle.ps1"
+        Copy-Item $srcToggle $destToggle -Force
+        Write-Ok "Toggle script installed -> $destToggle"
+    } else {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri "$repoRawBase/installers/toggle.ps1" -OutFile $destToggle -UseBasicParsing
+            Write-Ok "Toggle script downloaded & installed -> $destToggle"
+        } catch {
+            Write-Warn "Could not download toggle.ps1: $_"
+        }
     }
 
     # Add install directory to user PATH

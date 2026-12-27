@@ -6,7 +6,7 @@
 #
 # Usage:
 #   ./installers/install.sh [options]
-#   curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/d43m0n1z3r/sethop/main/installers/install.sh | bash
 #
 # Options:
 #   --account          Install without routing (for paid OpenCode accounts)
@@ -121,6 +121,7 @@ fi
 OPENHOP_ARCHIVE_DIR="$HOME/.local/share/sethop"
 OPENHOP_SRC_NAME="openhop-e796fe9"
 OPENHOP_ZIP_URL="https://openhop.cfd/download/openhop-source-e796fe9.zip"
+REPO_RAW_BASE="https://raw.githubusercontent.com/d43m0n1z3r/sethop/main"
 DASHBOARD_DIR="$HOME/.local/share/sethop"
 BIN_DIR="$HOME/.local/bin"
 
@@ -148,11 +149,18 @@ install_dashboard() {
         chmod +x "$DASHBOARD_DIR/dashboard.py"
         ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
         ok "Dashboard installed -> $BIN_DIR/sethop-dash"
-    elif [ -f "$DASHBOARD_DIR/dashboard.py" ]; then
+    elif curl -fsSL "$REPO_RAW_BASE/dashboard/dashboard.py" -o "$DASHBOARD_DIR/dashboard.py.tmp" 2>/dev/null; then
+        mv -f "$DASHBOARD_DIR/dashboard.py.tmp" "$DASHBOARD_DIR/dashboard.py"
+        chmod +x "$DASHBOARD_DIR/dashboard.py"
         ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
-        warn "Local dashboard source not found; kept existing copy"
+        ok "Dashboard downloaded & installed -> $BIN_DIR/sethop-dash"
+    elif [ -f "$DASHBOARD_DIR/dashboard.py" ]; then
+        rm -f "$DASHBOARD_DIR/dashboard.py.tmp"
+        ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
+        warn "Could not download latest dashboard; kept existing copy"
     else
-        warn "Dashboard source not found (run from repo checkout to install sethop-dash)"
+        rm -f "$DASHBOARD_DIR/dashboard.py.tmp"
+        warn "Dashboard source not found and download failed"
         return 0
     fi
 
@@ -160,6 +168,12 @@ install_dashboard() {
         cp -f "$src_toggle" "$DASHBOARD_DIR/toggle.sh"
         chmod +x "$DASHBOARD_DIR/toggle.sh"
         ok "Toggle script installed -> $DASHBOARD_DIR/toggle.sh"
+    elif curl -fsSL "$REPO_RAW_BASE/installers/toggle.sh" -o "$DASHBOARD_DIR/toggle.sh.tmp" 2>/dev/null; then
+        mv -f "$DASHBOARD_DIR/toggle.sh.tmp" "$DASHBOARD_DIR/toggle.sh"
+        chmod +x "$DASHBOARD_DIR/toggle.sh"
+        ok "Toggle script downloaded & installed -> $DASHBOARD_DIR/toggle.sh"
+    else
+        rm -f "$DASHBOARD_DIR/toggle.sh.tmp"
     fi
 
     if ! python3 -c "import blessed" >/dev/null 2>&1; then
