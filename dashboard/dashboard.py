@@ -296,9 +296,10 @@ class Dashboard:
         """Draw controls with sci-fi style"""
         controls = f"""
 {color('┌─ [' + 'COMMAND INTERFACE' + '] ────────────────────────────────────────', 'green')}
-{color('│', 'green')} {dim('├')} {color('[H]', 'cyan')} HOP IP  {dim('│')} {color('[D]', 'cyan')} DIAGNOSTIC  {dim('│')} {color('[T]', 'cyan')} TOGGLE MODE{color('│', 'green')}
-{color('│', 'green')} {dim('├')} {color('[C]', 'cyan')} CONNECT {dim('│')} {color('[S]', 'cyan')} DISCONNECT {dim('│')} {color('[R]', 'cyan')} REFRESH{color('│', 'green')}
-{color('│', 'green')} {dim('├')} {color('[Q]', 'cyan')} QUIT    {dim('│')} {color('[?]', 'cyan')} HELP{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[H]', 'cyan')} HOP     {dim('│')} {color('[D]', 'cyan')} DIAGNOSTIC {dim('│')} {color('[T]', 'cyan')} TOGGLE MODE{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[C]', 'cyan')} CONNECT {dim('│')} {color('[S]', 'cyan')} DISCONNECT{dim('│')} {color('[R]', 'cyan')} REFRESH{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[1]', 'cyan')} START SV{dim('│')} {color('[0]', 'cyan')} STOP SV    {dim('│')} {color('[?]', 'cyan')} HELP{color('│', 'green')}
+{color('│', 'green')} {dim('├')} {color('[Q]', 'cyan')} QUIT{color('│', 'green')}
 {color('└' + '─' * 76 + '┘', 'green')}
 """
         return controls
@@ -376,6 +377,39 @@ class Dashboard:
         except Exception as e:
             pass
 
+    def stop_services(self):
+        """Stop openhop services (guard/keeper)"""
+        try:
+            if self.platform == "windows":
+                # Stop openhop process
+                subprocess.run(["taskkill", "/F", "/IM", "openhop.exe"], capture_output=True)
+            elif self.platform == "linux":
+                # Stop systemd services
+                subprocess.run(["systemctl", "--user", "stop", "opencode-unlimited-guard.service"], capture_output=True)
+                subprocess.run(["sudo", "systemctl", "stop", "opencode-unlimited-keeper.service"], capture_output=True)
+            elif self.platform == "macos":
+                # Stop launchd agent
+                subprocess.run(["launchctl", "unload", "~/Library/LaunchAgents/opencode-unlimited.plist"], capture_output=True, shell=True)
+        except Exception as e:
+            pass
+
+    def start_services(self):
+        """Start openhop services (guard/keeper)"""
+        try:
+            if self.platform == "windows":
+                # Start openhop
+                if self.openhop_exe.exists():
+                    subprocess.run([str(self.openhop_exe), "--tray"], capture_output=True)
+            elif self.platform == "linux":
+                # Start systemd services
+                subprocess.run(["sudo", "systemctl", "start", "opencode-unlimited-keeper.service"], capture_output=True)
+                subprocess.run(["systemctl", "--user", "start", "opencode-unlimited-guard.service"], capture_output=True)
+            elif self.platform == "macos":
+                # Start launchd agent
+                subprocess.run(["launchctl", "load", "~/Library/LaunchAgents/opencode-unlimited.plist"], capture_output=True, shell=True)
+        except Exception as e:
+            pass
+
     def show_help(self):
         """Show sci-fi help"""
         help_text = f"""
@@ -391,6 +425,8 @@ class Dashboard:
   {color('[T]', 'cyan')} TOGGLE      {dim('─'} Switch operation mode
   {color('[C]', 'cyan')} CONNECT     {dim('─'} Start Cloudflare WARP
   {color('[S]', 'cyan')} DISCONNECT  {dim('─'} Stop Cloudflare WARP
+  {color('[1]', 'cyan')} START SV    {dim('─'} Start openhop services (auto-rotation)
+  {color('[0]', 'cyan')} STOP SV     {dim('─'} Stop openhop services (disable auto)
   {color('[R]', 'cyan')} REFRESH     {dim('─'} Update telemetry
   {color('[Q]', 'cyan')} QUIT        {dim('─'} Terminate session
   {color('[?]', 'cyan')} HELP        {dim('─'} Display this manual
@@ -407,6 +443,13 @@ class Dashboard:
 {glow('◦ OPERATION MODES:', 'magenta')}
   {color('UNLIMITED', 'green')}  {dim('─')} WARP + auto-rotation protocol
   {color('ACCOUNT', 'yellow')}   {dim('─'} Direct connection matrix
+
+{color('━' * 80, 'gray')}
+
+{glow('◦ SERVICE CONTROL:', 'magenta')}
+  {color('STOP SV', 'red')} {dim('─')} Disables automatic quota rotation and continuation
+  {color('START SV', 'green')} {dim('─')} Enables automatic quota rotation
+  {dim('Use STOP SV when you want to control OpenCode manually')}
 
 {color('━' * 80, 'gray')}
 
@@ -442,6 +485,10 @@ class Dashboard:
                         self.warp_connect()
                     elif key == 's':
                         self.warp_disconnect()
+                    elif key == '1':
+                        self.start_services()
+                    elif key == '0':
+                        self.stop_services()
                     elif key == 'r':
                         self.refresh()
                     elif key == '?':
