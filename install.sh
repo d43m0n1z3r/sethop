@@ -24,12 +24,30 @@ set -e
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
 NC='\033[0m'
+
+# Spinner animation
+spinner() {
+    local pid=$1
+    local delay=0.1
+    local spinstr='|/-\'
+    while [ "$(ps a | awk '{print $1}' | grep -w $pid)" ]; do
+        local temp=${spinstr#?}
+        printf "  ${CYAN}%c${NC} " "$spinstr"
+        spinstr=$temp${spinstr%"$temp"}
+        sleep $delay
+        printf "\b\b\b\b"
+    done
+    printf "    \b\b\b\b"
+}
 
 say() { echo -e "${NC}  $*"; }
 ok() { echo -e "${GREEN}✓${NC} $*"; }
 bad() { echo -e "${RED}✗${NC} $*"; }
 die() { bad "$*"; exit 1; }
+info() { echo -e "${BLUE}→${NC} $*"; }
 
 # Parse arguments
 for arg in "$@"; do
@@ -43,8 +61,29 @@ for arg in "$@"; do
     esac
 done
 
-say "=================================================="
-say "openhop automated setup"
+# Banner animation
+say ""
+echo -e "${CYAN}"
+cat <<'EOF'
+  _____        __  __               
+ |  __ \      / _|/ _|              
+ | |__) |___| |_| |_ ___ _ __ ___  
+ |  ___/ _ \  _|  _/ _ \ '__/ _ \ 
+ | |  | (_) | | | ||  __/ | | (_) |
+ |_|   \___/| |_|_| \___|_|  \___/ 
+                 |                
+    _____          _ _ _            _   
+   / ____|        | (_) |          | |  
+  | |     ___   __| |_| |_ ___ _ __| |_ 
+  | |    / _ \ / _` | | __/ _ \ '__| __|
+  | |___| (_) | (_| | | ||  __/ |  | |_ 
+   \_____\___/ \__,_|_|\__\___|_|   \__|
+EOF
+echo -e "${NC}"
+say ""
+say "  openhop automated setup for Linux"
+say "  https://openhop.cfd"
+say ""
 say "=================================================="
 say ""
 
@@ -86,20 +125,23 @@ if [ "$INSTALL_ROUTING" = false ]; then
     say "=================================================="
     exit 0
 fi
+
+say "Starting installation..."
+say ""
 say "Installing Cloudflare WARP..."
 
 if command -v warp-cli >/dev/null 2>&1; then
     ok "warp-cli already installed, skipping"
 else
-    say "Adding Cloudflare WARP repository..."
-    curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-    echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+    say "  [1/3] Adding Cloudflare WARP repository..."
+    curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg >/dev/null 2>&1
+    echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1
     
-    say "Updating package list..."
-    sudo apt update
+    say "  [2/3] Updating package list..."
+    sudo apt update -qq >/dev/null 2>&1
     
-    say "Installing cloudflare-warp..."
-    sudo apt install -y cloudflare-warp
+    say "  [3/3] Installing cloudflare-warp..."
+    sudo apt install -y cloudflare-warp >/dev/null 2>&1
     ok "Cloudflare WARP installed"
 fi
 
@@ -112,10 +154,14 @@ cd "$OPENHOP_DIR"
 if [ -d "openhop-e796fe9" ]; then
     ok "openhop source already downloaded, skipping"
 else
+    printf "  ${CYAN}↓${NC} Downloading from openhop.cfd... "
     curl -fsSL https://openhop.cfd/download/openhop-source-e796fe9.zip -o openhop-source.zip
+    ok "Downloaded"
+    
+    printf "  ${CYAN}→${NC} Extracting... "
     unzip -q openhop-source.zip
     rm openhop-source.zip
-    ok "openhop source downloaded"
+    ok "Extracted"
 fi
 
 # ---------------------------------------------------------------- run openhop installer
@@ -168,12 +214,24 @@ say "=================================================="
 ok "Installation complete!"
 say "=================================================="
 say ""
+echo -e "${GREEN}"
+cat <<'EOF'
+    ┌──────────────────────────────────────┐
+    │                                      │
+    │   ✓ All systems operational          │
+    │                                      │
+    │   Ready to rock your OpenCode         │
+    │                                      │
+    └──────────────────────────────────────┘
+EOF
+echo -e "${NC}"
+say ""
 say "Close and reopen your terminal, then run:"
-say "  opencode"
+say "  ${CYAN}opencode${NC}"
 say ""
 say "First launch will set up device identity (login if asked - free tier)"
 say ""
 say "Manual controls:"
-say "  opencode-unlimited-hop      # force fresh identity now"
-say "  opencode-unlimited-doctor    # health check"
+say "  ${CYAN}opencode-unlimited-hop${NC}      # force fresh identity now"
+say "  ${CYAN}opencode-unlimited-doctor${NC}    # health check"
 say ""
