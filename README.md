@@ -4,22 +4,24 @@ Automated installer for openhop on Debian/Ubuntu/Kali Linux.
 
 ## Options
 
-### --no-warp (No routing mode)
+### --account (Account mode)
 
-Skip WARP installation and the lane shim entirely. Use this if:
+Install without routing. Use this if:
 - You have a paid OpenCode account (no quota limits)
-- You don't need routing or rotation
 - You want to use your normal network connection
+- You plan to enable routing later with toggle.sh
 
-With `--no-warp`:
+With `--account`:
 - No WARP is installed
 - No lane shim is installed
 - opencode uses your normal network
 - No systemd services are created
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --no-warp
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --account
 ```
+
+To enable routing later, use the toggle script (see "Switching modes" below).
 
 ## Installation modes
 
@@ -36,7 +38,7 @@ Run:
 curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
 ```
 
-### No routing mode (--no-warp)
+### Account mode (--account)
 
 Skips all routing and automation. Use this if you have a paid OpenCode account:
 
@@ -46,7 +48,7 @@ Skips all routing and automation. Use this if you have a paid OpenCode account:
 
 Run:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --no-warp
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --account
 ```
 
 Then just run opencode normally:
@@ -63,8 +65,8 @@ opencode
 - Linux with systemd (Debian/Ubuntu/Kali/Arch/openSUSE)
 - Python 3
 - curl
-- `/dev/net/tun` (TUN device — for WARP, not needed with --no-warp)
-- sudo access (for system-level changes, not needed with --no-warp)
+- `/dev/net/tun` (TUN device — for WARP, not needed with --account)
+- sudo access (for system-level changes, not needed with --account)
 
 ## Quick install
 
@@ -142,9 +144,38 @@ sudo rm /etc/apt/sources.list.d/cloudflare-client.list
 sudo rm /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
 ```
 
-If you installed with `--no-warp` (no routing mode):
+If you installed with `--account` (account mode):
 - Nothing was installed — no cleanup needed
 
 ## License
 
 MIT — openhop is open source. This installer script is a simplified wrapper around the official openhop installer from https://openhop.cfd.
+
+## Switching modes
+
+After installation, you can switch between modes using the toggle script:
+
+```bash
+cd ~/Projects/v1/openhop-setup
+chmod +x toggle.sh
+./toggle.sh unlimited   # enable routing (free tier)
+./toggle.sh account     # disable routing (paid account)
+```
+
+**What toggle.sh does:**
+
+`./toggle.sh unlimited`:
+- Installs WARP if missing
+- Installs openhop if missing
+- Starts systemd services
+- Restores lane shim
+- Enables automatic quota rotation
+
+`./toggle.sh account`:
+- Stops systemd services
+- Restores original opencode binary
+- Disables lane shim
+- WARP remains installed (for quick switch back)
+- opencode uses your normal network with your account
+
+This lets you switch between free-tier unlimited mode and paid account mode without reinstalling.

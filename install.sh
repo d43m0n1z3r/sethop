@@ -9,15 +9,15 @@
 #   curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
 #
 # Options:
-#   --no-warp  Skip WARP installation and lane shim (for paid OpenCode accounts
-#             that don't need routing/rotation)
+#   --account  Install without routing (for paid OpenCode accounts that don't
+#              need quota rotation). Use toggle.sh later to switch modes.
 #
 # Or download and run:
 #   chmod +x install.sh
 #   ./install.sh
 #   ./install.sh --no-warp  # skip WARP and lane shim
 
-INSTALL_WARP=true
+INSTALL_ROUTING=true
 
 set -e
 
@@ -34,11 +34,11 @@ die() { bad "$*"; exit 1; }
 # Parse arguments
 for arg in "$@"; do
     case "$arg" in
-        --no-warp)
-            INSTALL_WARP=false
+        --account)
+            INSTALL_ROUTING=false
             ;;
         *)
-            die "Unknown argument: $arg. Use --no-warp to skip WARP installation"
+            die "Unknown argument: $arg. Use --account to install without routing"
             ;;
     esac
 done
@@ -70,15 +70,19 @@ command -v apt-get >/dev/null 2>&1 && PKR=apt
 [ -z "$PKR" ] && die "no supported package manager found (apt/dnf/pacman/zypper)"
 ok "Package manager: $PKR"
 
-# ---------------------------------------------------------------- install Cloudflare WARP (skip if --no-warp)
-if [ "$INSTALL_WARP" = false ]; then
-    say "Skipping WARP installation (--no-warp flag)"
+# ---------------------------------------------------------------- install Cloudflare WARP (skip if --account)
+if [ "$INSTALL_ROUTING" = false ]; then
+    say "Skipping routing installation (--account flag)"
     say ""
-    say "No routing mode: for paid OpenCode accounts that don't need quota rotation"
+    say "Account mode: for paid OpenCode accounts that don't need quota rotation"
     say "opencode will use your normal network connection"
     say ""
+    say "To enable routing later, run:"
+    say "  cd $(pwd)"
+    say "  ./toggle.sh unlimited"
+    say ""
     say "=================================================="
-    ok "Setup complete (no routing)!"
+    ok "Setup complete (account mode)!"
     say "=================================================="
     exit 0
 fi
