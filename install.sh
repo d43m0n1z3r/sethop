@@ -106,8 +106,14 @@ command -v apt-get >/dev/null 2>&1 && PKR=apt
 [ -z "$PKR" ] && command -v pacman >/dev/null 2>&1 && PKR=pacman
 [ -z "$PKR" ] && command -v zypper >/dev/null 2>&1 && PKR=zypper
 
-[ -z "$PKR" ] && die "no supported package manager found (apt/dnf/pacman/zypper)"
-ok "Package manager: $PKR"
+# macOS detection
+if [ "$(uname)" = "Darwin" ]; then
+    PKR="brew"
+    ok "Detected macOS, using Homebrew"
+else
+    [ -z "$PKR" ] && die "no supported package manager found (apt/dnf/pacman/zypper/brew)"
+    ok "Package manager: $PKR"
+fi
 
 # ---------------------------------------------------------------- install Cloudflare WARP (skip if --account)
 if [ "$INSTALL_ROUTING" = false ]; then
@@ -133,16 +139,28 @@ say "Installing Cloudflare WARP..."
 if command -v warp-cli >/dev/null 2>&1; then
     ok "warp-cli already installed, skipping"
 else
-    say "  [1/3] Adding Cloudflare WARP repository..."
-    curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg >/dev/null 2>&1
-    echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1
-    
-    say "  [2/3] Updating package list..."
-    sudo apt update -qq >/dev/null 2>&1
-    
-    say "  [3/3] Installing cloudflare-warp..."
-    sudo apt install -y cloudflare-warp >/dev/null 2>&1
-    ok "Cloudflare WARP installed"
+    if [ "$PKR" = "brew" ]; then
+        # macOS: Install via Homebrew
+        say "  [1/2] Installing WARP via Homebrew..."
+        if ! command -v brew >/dev/null 2>&1; then
+            say "  Homebrew not found, installing..."
+            /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+        fi
+        brew install --cask cloudflare-warp
+        ok "Cloudflare WARP installed via Homebrew"
+    else
+        # Linux: Install via package manager
+        say "  [1/3] Adding Cloudflare WARP repository..."
+        curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg >/dev/null 2>&1
+        echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1
+
+        say "  [2/3] Updating package list..."
+        sudo apt update -qq >/dev/null 2>&1
+
+        say "  [3/3] Installing cloudflare-warp..."
+        sudo apt install -y cloudflare-warp >/dev/null 2>&1
+        ok "Cloudflare WARP installed"
+    fi
 fi
 
 # ---------------------------------------------------------------- download openhop
@@ -190,9 +208,14 @@ say "Verifying installation..."
 # Check WARP
 command -v warp-cli >/dev/null 2>&1 || die "warp-cli not found"
 
-# Check services
-systemctl is-active --quiet opencode-unlimited-keeper.service || die "keeper service not running"
-systemctl --user is-active --quiet opencode-unlimited-guard.service || die "guard service not running"
+# Check services (Linux only, macOS uses launchd)
+if [ "$(uname)" != "Darwin" ]; then
+    systemctl is-active --quiet opencode-unlimited-keeper.service || die "keeper service not running"
+    systemctl --user is-active --quiet opencode-unlimited-guard.service || die "guard service not running"
+    ok "Systemd services running"
+else
+    ok "macOS detected - launchd agents will be used"
+fi
 
 # Check egress
 WARP_IP=$(curl -s --max-time 10 --proxy http://127.0.0.1:40000 https://api.ipify.org 2>/dev/null || "")
@@ -228,6 +251,12 @@ echo -e "${NC}"
 say ""
 say "Close and reopen your terminal, then run:"
 say "  ${CYAN}opencode${NC}"
+say ""
+if [ "$(uname)" = "Darwin" ]; then
+    say "macOS: openhop uses launchd agents instead of systemd"
+else
+    say "Linux: systemd services are running in the background"
+fi
 say ""
 say "First launch will set up device identity (login if asked - free tier)"
 say ""

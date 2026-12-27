@@ -109,10 +109,16 @@ if [ "$MODE" = "unlimited" ]; then
     fi
 
     # Restart services
-    say "  [4/4] Starting systemd services..."
-    sudo systemctl restart opencode-unlimited-keeper.service >/dev/null 2>&1
-    systemctl --user restart opencode-unlimited-guard.service >/dev/null 2>&1
-    ok "Services started"
+    if [ "$(uname)" = "Darwin" ]; then
+        say "  [4/4] Starting launchd agents..."
+        launchctl load ~/Library/LaunchAgents/opencode-unlimited.plist 2>/dev/null || true
+        ok "Launchd agents started"
+    else
+        say "  [4/4] Starting systemd services..."
+        sudo systemctl restart opencode-unlimited-keeper.service >/dev/null 2>&1
+        systemctl --user restart opencode-unlimited-guard.service >/dev/null 2>&1
+        ok "Systemd services started"
+    fi
 
     say ""
     ok "Switched to unlimited mode"
@@ -121,10 +127,16 @@ if [ "$MODE" = "unlimited" ]; then
 # ---------------------------------------------------------------- enable account mode
 elif [ "$MODE" = "account" ]; then
     # Stop services
-    say "  [1/3] Stopping systemd services..."
-    systemctl --user stop opencode-unlimited-guard.service 2>/dev/null || true
-    sudo systemctl stop opencode-unlimited-keeper.service 2>/dev/null || true
-    ok "Services stopped"
+    if [ "$(uname)" = "Darwin" ]; then
+        say "  [1/3] Stopping launchd agents..."
+        launchctl unload ~/Library/LaunchAgents/opencode-unlimited.plist 2>/dev/null || true
+        ok "Launchd agents stopped"
+    else
+        say "  [1/3] Stopping systemd services..."
+        systemctl --user stop opencode-unlimited-guard.service 2>/dev/null || true
+        sudo systemctl stop opencode-unlimited-keeper.service 2>/dev/null || true
+        ok "Systemd services stopped"
+    fi
 
     # Remove lane shim and restore original
     say "  [2/3] Restoring original opencode binary..."

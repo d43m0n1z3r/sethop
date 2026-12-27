@@ -1,88 +1,132 @@
 # openhop automated setup
 
-Automated installer for openhop on Debian/Ubuntu/Kali Linux.
+Automated installer for openhop on Windows, Linux, and macOS.
 
 **This is a wrapper script** around the official openhop project from [openhop.cfd](https://openhop.cfd).
 openhop is an independent, unofficial project that works around OpenCode's free-tier limit.
 
+---
+
+## 📖 Table of Contents
+
+- [About openhop](#about-openhop)
+- [Features](#features)
+- [Installation](#installation)
+  - [Windows](#windows)
+  - [Linux](#linux)
+  - [macOS](#macos)
+- [Usage](#usage)
+- [Switching Modes](#switching-modes)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Uninstallation](#uninstallation)
+- [Architecture](#architecture)
+- [License](#license)
+
+---
+
 ## About openhop
 
 openhop is free and open source (MIT License). It:
-- Watches OpenCode's log for the free limit message
-- Hops to a fresh internet address via Cloudflare WARP (~10 seconds)
-- Continues your chat automatically by sending "continue"
+
+- **Watches** OpenCode's log for the free limit message
+- **Hops** to a fresh internet address via Cloudflare WARP (~10 seconds)
+- **Continues** your chat automatically by sending "continue"
 
 Original project: https://openhop.cfd
 Source: https://openhop.cfd (Download source zip)
 License: MIT (Copyright (c) 2026 Avatar (ShadowySphinX), Modifications Copyright (c) 2026 openhop)
 
-## Options
+---
 
-### --account (Account mode)
+## Features
 
-Install without routing. Use this if:
-- You have a paid OpenCode account (no quota limits)
-- You want to use your normal network connection
-- You plan to enable routing later with toggle.sh
+### ✨ Cross-Platform Support
 
-With `--account`:
-- No WARP is installed
-- No lane shim is installed
-- opencode uses your normal network
-- No systemd services are created
+- **Windows** — PowerShell installer with automatic WARP setup
+- **Linux** — Bash installer with systemd services (Debian/Ubuntu/Kali/Fedora/Arch/openSUSE/NixOS)
+- **macOS** — Bash installer with Homebrew support
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --account
+### 🎯 Two Installation Modes
+
+#### Unlimited Mode (Default)
+- WARP + openhop + automatic quota rotation
+- Perfect for free-tier OpenCode users
+- Edge pinning for better hit rate
+- Automatic "continue" when limit is hit
+
+#### Account Mode
+- No routing, direct connection
+- For paid OpenCode accounts
+- No quota limits to worry about
+- Lightweight, no background services
+
+### 🔄 Mode Switching
+
+Switch between unlimited and account modes anytime:
+- Linux: `./toggle.sh unlimited` / `./toggle.sh account`
+- Windows: `.\toggle.ps1 unlimited` / `.\toggle.ps1 account`
+- macOS: `./toggle.sh unlimited` / `./toggle.sh account`
+
+### 🎨 Beautiful Experience
+
+- ASCII art banners
+- Progress indicators
+- Color-coded output
+- Silent, clean installation
+
+---
+
+## Installation
+
+### Windows
+
+#### Prerequisites
+- Windows 10 or 11 (64-bit)
+- Administrator privileges
+- OpenCode Desktop or CLI installed
+- Internet connection
+
+#### Quick Install
+
+```powershell
+# Download the installer
+curl -o install.ps1 https://raw.githubusercontent.com/<user>/<repo>/main/install.ps1
+
+# Run it (right-click -> Run with PowerShell)
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-To enable routing later, use the toggle script (see "Switching modes" below).
+#### Account Mode
 
-## Installation modes
-
-### Full install (default)
-
-Installs WARP + openhop lane shim + systemd services. This is the complete setup for free-tier OpenCode:
-
-- **WARP** — `/64` rotation via Cloudflare
-- **Lane shim** — edge pinning + automatic quota detection
-- **Systemd services** — keeper (manages WARP) + guard (watches for quota, auto-rotates)
-
-Run:
-```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Account
 ```
 
-### Account mode (--account)
+#### What Gets Installed
+- Cloudflare WARP (Windows installer)
+- openhop.exe (downloaded from openhop.cfd)
+- Desktop shortcut to openhop
+- First-time setup wizard
 
-Skips all routing and automation. Use this if you have a paid OpenCode account:
+#### First Run
+1. Complete the setup in the openhop window
+2. Accept WARP terms
+3. Let openhop configure OpenCode
+4. Use OpenCode as normal
 
-- **No WARP** — uses your normal network
-- **No lane shim** — opencode runs normally
-- **No services** — nothing to manage
+---
 
-Run:
-```bash
-curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --account
-```
+### Linux
 
-Then just run opencode normally:
-```bash
-opencode
-```
-
-**Which to choose?**
-- **Full install** — free-tier OpenCode, automatic quota rotation
-- **No routing** — paid OpenCode account, no quota limits
-
-## Requirements
-
-- Linux with systemd (Debian/Ubuntu/Kali/Arch/openSUSE)
+#### Prerequisites
+- Linux with systemd (Debian/Ubuntu/Kali/Fedora/Arch/openSUSE/NixOS)
 - Python 3
 - curl
-- `/dev/net/tun` (TUN device — for WARP, not needed with --account)
-- sudo access (for system-level changes, not needed with --account)
+- `/dev/net/tun` (TUN device for WARP)
+- sudo access
 
-## Quick install
+#### Quick Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
@@ -94,43 +138,232 @@ chmod +x install.sh
 ./install.sh
 ```
 
-## What gets installed (full install)
-
-- **Cloudflare WARP** (`/usr/bin/warp-cli`) — in local proxy mode (port 40000)
-- **openhop** — systemd services (keeper + guard), lane shim (`~/.local/bin/opencode`)
-- **Sudoers config** — passwordless sudo for keeper restart
-- **Systemd services** — `opencode-unlimited-keeper.service` (root), `opencode-unlimited-guard.service` (user)
-
-## After install (full install)
-
-**Close and reopen your terminal** (for PATH changes to take effect), then:
+#### Account Mode
 
 ```bash
-opencode                          # daily use
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --account
+```
+
+#### What Gets Installed
+- Cloudflare WARP (via apt/dnf/pacman/zypper)
+- openhop source (downloaded from openhop.cfd)
+- systemd services (keeper + guard)
+- Lane shim (`~/.local/bin/opencode`)
+- Sudoers configuration
+
+#### First Run
+Close and reopen your terminal, then:
+```bash
+opencode
+```
+
+---
+
+### macOS
+
+#### Prerequisites
+- macOS 10.14 (Mojave) or later
+- Homebrew (recommended) or manual WARP installation
+- OpenCode Desktop or CLI installed
+- sudo access
+
+#### Quick Install
+
+```bash
+# Install with Homebrew (recommended)
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
+```
+
+Or download and run:
+```bash
+chmod +x install.sh
+./install.sh
+```
+
+#### Account Mode
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash -- --account
+```
+
+#### What Gets Installed
+- Cloudflare WARP (via Homebrew or manual download)
+- openhop source (downloaded from openhop.cfd)
+- launchd agents (alternative to systemd)
+- Lane shim (`~/.local/bin/opencode`)
+
+#### First Run
+Close and reopen your terminal, then:
+```bash
+opencode
+```
+
+---
+
+## Usage
+
+### Windows
+
+After installation, openhop lives in the **tray** (icons by the clock):
+
+- **Green dot** — Everything working
+- **Amber dot** — Working but needs attention
+- **Red dot** — OpenCode can't work right now
+
+**Click the icon** to open openhop. **Right-click** for quick actions:
+- Get a new IP
+- Fix everything
+- Quit openhop
+
+**Manual controls:**
+```powershell
+openhop.exe --hop      # force fresh identity
+openhop.exe --doctor   # health check
+openhop.exe --tray     # start in tray
+```
+
+### Linux
+
+After installation, just run:
+```bash
+opencode
+```
+
+The lane shim handles everything automatically.
+
+**Manual controls:**
+```bash
 opencode-unlimited-hop      # force fresh identity
 opencode-unlimited-doctor    # health check
 ```
 
-## How it works (full install)
+**Check services:**
+```bash
+systemctl --user status opencode-unlimited-guard.service
+sudo systemctl status opencode-unlimited-keeper.service
+```
 
-The lane shim (`~/.local/bin/opencode`) wraps the real opencode binary and:
-- Pins opencode.ai to a random IPv6 edge from the DNS pool
-- Forces requests through WARP (port 40000)
-- Every launch = fresh `(edge, /64)` combo
+### macOS
 
-The zen-guard service watches opencode's log for quota hits and:
-- Restarts WARP for a fresh IPv6 `/64`
-- Clears the limit banner
-- Sends "continue" to the chat automatically
+After installation, just run:
+```bash
+opencode
+```
+
+**Manual controls:**
+```bash
+opencode-unlimited-hop      # force fresh identity
+opencode-unlimited-doctor    # health check
+```
+
+**Check launchd agents:**
+```bash
+launchctl list | grep opencode
+```
+
+---
+
+## Switching Modes
+
+### Linux / macOS
+
+```bash
+cd ~/Projects/v1/openhop-setup
+./toggle.sh unlimited   # enable routing
+./toggle.sh account     # disable routing
+```
+
+### Windows
+
+```powershell
+.\toggle.ps1 unlimited   # enable routing
+.\toggle.ps1 account     # disable routing
+```
+
+### What Happens
+
+**Unlimited Mode:**
+- Installs/verifies WARP
+- Installs/verifies openhop
+- Starts systemd/launchd services
+- Enables lane shim
+- Enables automatic quota rotation
+
+**Account Mode:**
+- Stops systemd/launchd services
+- Restores original opencode binary
+- Disables lane shim
+- WARP remains installed (for quick switch back)
+- opencode uses your normal network
+
+---
+
+## Configuration
+
+### Connection Type (Windows)
+
+Open openhop → Advanced → Connection type:
+
+- **Only OpenCode** (recommended) — Only OpenCode goes through WARP
+- **Whole PC** — Everything goes through WARP
+- **Clean endpoint** — Pinned to unthrottled Cloudflare IP
+- **Tor** — Routes through Tor (openhop downloads it)
+- **Custom proxies** — Your SOCKS5/HTTP pool
+
+### Linux / macOS
+
+Edit `~/.local/share/opencode-unlimited/config.json` (if exists) or use WARP CLI:
+
+```bash
+warp-cli settings
+```
+
+### Environment Variables
+
+```bash
+# Linux / macOS
+export HTTP_PROXY=http://127.0.0.1:40000
+export HTTPS_PROXY=http://127.0.0.1:40000
+
+# Windows
+set HTTP_PROXY=http://127.0.0.1:40000
+set HTTPS_PROXY=http://127.0.0.1:40000
+```
+
+---
 
 ## Troubleshooting
 
-**WARP keeps disconnecting/reconnecting:**
-- This is normal when zen-guard is rotating IPs
-- Should only happen when you hit the free limit, not constantly
+### Windows
 
-**Sudoers error during install:**
-- The script fixes this automatically by recreating `/etc/sudoers.d/opencode-unlimited`
+**"Windows protected your PC" warning:**
+- Click "More info" → "Run anyway"
+- openhop isn't signed yet (paid certificate)
+
+**openhop doesn't open:**
+- Wait a minute (first start is slow)
+- Check tray (click `^` by clock)
+- Check antivirus (Windows Security → Protection history)
+- Look for WebView2 or .NET errors
+
+**OpenCode says "Unable to connect":**
+- Open openhop → "Fix everything"
+- Background service not running
+
+**WARP keeps "Connecting…":**
+- Network blocking Cloudflare
+- Try "Advanced → Connection type → Clean endpoint"
+- Try Tor in restricted countries
+
+### Linux
+
+**WARP keeps disconnecting/reconnecting:**
+- Normal when zen-guard is rotating IPs
+- Should only happen on limit hit, not constantly
+
+**Sudoers error:**
+- Script fixes automatically
+- Manual fix: `sudo tee /etc/sudoers.d/opencode-unlimited`
 
 **Services not running:**
 ```bash
@@ -143,9 +376,35 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-## Uninstall
+### macOS
 
-To remove openhop (full install with lane shim):
+**Homebrew not found:**
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+**launchd agents not running:**
+```bash
+launchctl load ~/Library/LaunchAgents/opencode-unlimited.plist
+```
+
+---
+
+## Uninstallation
+
+### Windows
+
+1. Open openhop
+2. Switch to **Advanced**
+3. Press **Uninstall** (under Setup)
+4. Delete `openhop.exe` and `install.ps1`
+
+To remove WARP:
+- Uninstall via "Add or remove programs"
+- Or run Cloudflare WARP installer → Uninstall
+
+### Linux
+
 ```bash
 cd ~/.local/share/opencode-unlimited
 bash uninstall.sh
@@ -153,13 +412,76 @@ bash uninstall.sh
 
 To remove WARP:
 ```bash
-sudo apt remove cloudflare-warp
-sudo rm /etc/apt/sources.list.d/cloudflare-client.list
+sudo apt remove cloudflare-warp  # Debian/Ubuntu
+sudo dnf remove cloudflare-warp  # Fedora
+sudo pacman -R cloudflare-warp   # Arch
+```
+
+Remove repository:
+```bash
+sudo rm /etc/apt/sources.list.d/cloudflare-client.list  # Debian/Ubuntu
 sudo rm /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
 ```
 
-If you installed with `--account` (account mode):
-- Nothing was installed — no cleanup needed
+### macOS
+
+```bash
+cd ~/.local/share/opencode-unlimited
+bash uninstall.sh
+```
+
+To remove WARP:
+```bash
+brew uninstall cloudflare-warp
+```
+
+---
+
+## Architecture
+
+### How It Works
+
+**Lane Shim (`~/.local/bin/opencode` on Linux/macOS, openhop.exe on Windows):**
+- Pins opencode.ai to a random IPv6 edge from DNS pool
+- Forces requests through WARP (port 40000)
+- Every launch = fresh `(edge, /64)` combo
+
+**Systemd/launchd Services:**
+- **Keeper** — Manages WARP connection, keeps it alive
+- **Guard** — Watches opencode's log for quota hits, triggers rotation
+
+**Quota Detection:**
+1. Guard reads opencode's log
+2. Spots "free usage limit" message
+3. Restarts keeper → new WARP IP
+4. Clears limit banner
+5. Sends "continue" to chat
+
+**Flow:**
+```
+OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
+```
+
+### File Locations
+
+**Windows:**
+- openhop: `%LOCALAPPDATA%\openhop-setup\openhop.exe`
+- WARP: `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\`
+- Config: `%LOCALAPPDATA%\openhop\`
+
+**Linux:**
+- openhop: `~/.local/share/opencode-unlimited/`
+- WARP: `/usr/bin/warp-cli`
+- Services: `/etc/systemd/system/opencode-unlimited-keeper.service`
+- Lane shim: `~/.local/bin/opencode`
+
+**macOS:**
+- openhop: `~/.local/share/opencode-unlimited/`
+- WARP: `/usr/local/bin/warp-cli` (Homebrew)
+- Agents: `~/Library/LaunchAgents/opencode-unlimited.plist`
+- Lane shim: `~/.local/bin/opencode`
+
+---
 
 ## License
 
@@ -172,31 +494,17 @@ openhop itself is licensed under the MIT License:
 This script downloads openhop from the official source and does not redistribute their code.
 All openhop-related functionality is provided by the openhop project itself.
 
-## Switching modes
+---
 
-After installation, you can switch between modes using the toggle script:
+## Disclaimer
 
-```bash
-cd ~/Projects/v1/openhop-setup
-chmod +x toggle.sh
-./toggle.sh unlimited   # enable routing (free tier)
-./toggle.sh account     # disable routing (paid account)
-```
+openhop is an independent, unofficial project. It isn't affiliated with or endorsed by OpenCode or Cloudflare. It works around OpenCode's free-tier limit; use it at your own risk and follow the terms of the services you use.
 
-**What toggle.sh does:**
+---
 
-`./toggle.sh unlimited`:
-- Installs WARP if missing
-- Installs openhop if missing
-- Starts systemd services
-- Restores lane shim
-- Enables automatic quota rotation
+## Credits
 
-`./toggle.sh account`:
-- Stops systemd services
-- Restores original opencode binary
-- Disables lane shim
-- WARP remains installed (for quick switch back)
-- opencode uses your normal network with your account
+**openhop** · [openhop.cfd](https://openhop.cfd) · based on the original
+[Opencode Unlimited](https://github.com/ShadowySphinX/Opencode-Unlimited-Limit-Bypass-) by **Avatar (ShadowySphinX)**.
 
-This lets you switch between free-tier unlimited mode and paid account mode without reinstalling.
+**This automated setup** — Cross-platform installer with mode switching
