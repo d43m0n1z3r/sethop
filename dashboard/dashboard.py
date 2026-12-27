@@ -68,6 +68,12 @@ def bold(text):
 def dim(text):
     return COLORS['dim'] + text + RESET
 
+def strip_ansi(text):
+    """Remove ANSI color codes for length calculation"""
+    import re
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    return ansi_escape.sub('', text)
+
 class Dashboard:
     def __init__(self):
         self.term = Terminal()
@@ -80,7 +86,6 @@ class Dashboard:
         self.running = True
         self.refresh_interval = 2
         self.frame_count = 0
-        self.selected_row = 0  # For keyboard navigation
         self.width = min(78, self.term.width - 4) if self.term.width > 82 else 76
         self.height = min(30, self.term.height - 2) if self.term.height > 32 else 28
 
@@ -227,19 +232,19 @@ class Dashboard:
         status_icon = '●' if self.warp_status == 'connected' else '○' if self.warp_status == 'disconnected' else '?'
         
         panel_lines = []
-        panel_lines.append(color('WARP', 'blue'))
+        panel_lines.append("WARP LINK")
         panel_lines.append("")
         panel_lines.append(f"Status: {color(status_icon + ' ' + self.warp_status.upper(), warp_color)}")
         panel_lines.append(f"Egress: {color(self.egress_ip, 'cyan')}")
         panel_lines.append("")
-        panel_lines.append(color('Uptime', 'gray') + ": " + color('Active', 'green'))
+        panel_lines.append(f"Uptime: {color('Active', 'green')}")
         
         return panel_lines
 
     def draw_services_panel(self):
         """Draw services panel"""
         panel_lines = []
-        panel_lines.append(color('Services', 'blue'))
+        panel_lines.append("SERVICES")
         panel_lines.append("")
         
         for name, status in self.service_status.items():
@@ -252,7 +257,7 @@ class Dashboard:
     def draw_telemetry_panel(self):
         """Draw telemetry panel"""
         panel_lines = []
-        panel_lines.append(color('Telemetry', 'blue'))
+        panel_lines.append("TELEMETRY")
         panel_lines.append("")
         panel_lines.append(f"Rotations: {color(str(self.rotation_count), 'cyan')}")
         panel_lines.append("")
@@ -272,7 +277,7 @@ class Dashboard:
     def draw_controls_panel(self):
         """Draw controls panel"""
         panel_lines = []
-        panel_lines.append(color('Controls', 'blue'))
+        panel_lines.append("COMMANDS")
         panel_lines.append("")
         
         controls = [
@@ -306,26 +311,27 @@ class Dashboard:
         """Draw a panel with border"""
         border_color = 'gray'
         panel_width = width
-        
-        # Calculate content width
         content_width = panel_width - 4
         
         lines = []
         lines.append(color('┌' + '─' * (panel_width - 2) + '┐', border_color))
         
-        # Title line
-        title_text = color(title, 'blue')
-        title_padding = (content_width - len(title)) // 2
-        lines.append(color('│', border_color) + ' ' + ' ' * title_padding + title_text + ' ' * (content_width - title_padding - len(title)) + color('│', border_color))
+        # Title line - strip ANSI for length calculation
+        title_plain = strip_ansi(title)
+        title_padding = (content_width - len(title_plain)) // 2
+        title_line = ' ' * title_padding + title + ' ' * (content_width - title_padding - len(title_plain))
+        lines.append(color('│', border_color) + ' ' + title_line + ' ' + color('│', border_color))
         
         lines.append(color('├' + '─' * (panel_width - 2) + '┤', border_color))
         
         # Content lines
         for line in panel_lines:
-            # Truncate if too long
-            if len(line) > content_width:
+            # Truncate if too long (strip ANSI for length check)
+            line_plain = strip_ansi(line)
+            if len(line_plain) > content_width:
                 line = line[:content_width]
-            padding = content_width - len(line)
+                line_plain = strip_ansi(line)
+            padding = content_width - len(line_plain)
             lines.append(color('│', border_color) + ' ' + line + ' ' * padding + color('│', border_color))
         
         lines.append(color('└' + '─' * (panel_width - 2) + '┘', border_color))
