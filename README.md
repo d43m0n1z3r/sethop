@@ -2,6 +2,20 @@
 
 Automated installer for openhop on Debian/Ubuntu/Kali Linux.
 
+**This is a wrapper script** around the official openhop project from [openhop.cfd](https://openhop.cfd).
+openhop is an independent, unofficial project that works around OpenCode's free-tier limit.
+
+## About openhop
+
+openhop is free and open source (MIT License). It:
+- Watches OpenCode's log for the free limit message
+- Hops to a fresh internet address via Cloudflare WARP (~10 seconds)
+- Continues your chat automatically by sending "continue"
+
+Original project: https://openhop.cfd
+Source: https://openhop.cfd (Download source zip)
+License: MIT (Copyright (c) 2026 Avatar (ShadowySphinX), Modifications Copyright (c) 2026 openhop)
+
 ## Options
 
 ### --account (Account mode)
@@ -149,7 +163,14 @@ If you installed with `--account` (account mode):
 
 ## License
 
-MIT — openhop is open source. This installer script is a simplified wrapper around the official openhop installer from https://openhop.cfd.
+This installer script is licensed under the MIT License (see [LICENSE](LICENSE)).
+
+openhop itself is licensed under the MIT License:
+- Copyright (c) 2026 Avatar (ShadowySphinX)
+- Modifications Copyright (c) 2026 openhop (https://openhop.cfd)
+
+This script downloads openhop from the official source and does not redistribute their code.
+All openhop-related functionality is provided by the openhop project itself.
 
 ## Switching modes
 
