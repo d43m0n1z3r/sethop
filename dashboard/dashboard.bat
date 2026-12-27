@@ -1,27 +1,51 @@
 @echo off
-REM openhop Dashboard Launcher for Windows
-REM Starts the interactive CLI dashboard
+REM sethop Dashboard Launcher for Windows (sethop-dash)
+REM Prefers local repository dashboard.py when launched from a checkout,
+REM otherwise runs the installed sethop-dash command.
 
-REM Check if dashboard is in PATH
-where opencode-dashboard >nul 2>&1
+set "SCRIPT_DIR=%~dp0"
+set "PYTHON_CMD="
+
+where python >nul 2>&1
 if %errorlevel% equ 0 (
-    opencode-dashboard
-    exit /b 0
+    set "PYTHON_CMD=python"
+) else (
+    where py >nul 2>&1
+    if %errorlevel% equ 0 set "PYTHON_CMD=py -3"
 )
 
-REM Check if dashboard is installed
+if exist "%SCRIPT_DIR%dashboard.py" (
+    if defined PYTHON_CMD (
+        %PYTHON_CMD% "%SCRIPT_DIR%dashboard.py" %*
+        exit /b %errorlevel%
+    )
+    echo Python 3 not found. Please install Python 3. >&2
+    exit /b 1
+)
+
+where sethop-dash >nul 2>&1
+if %errorlevel% equ 0 (
+    sethop-dash %*
+    exit /b %errorlevel%
+)
+
+if exist "%LOCALAPPDATA%\sethop\dashboard.py" (
+    if defined PYTHON_CMD (
+        %PYTHON_CMD% "%LOCALAPPDATA%\sethop\dashboard.py" %*
+        exit /b %errorlevel%
+    )
+    echo Python 3 not found. Please install Python 3. >&2
+    exit /b 1
+)
+
 if exist "%LOCALAPPDATA%\openhop-setup\dashboard.py" (
-    python "%LOCALAPPDATA%\openhop-setup\dashboard.py"
-    exit /b 0
+    if defined PYTHON_CMD (
+        %PYTHON_CMD% "%LOCALAPPDATA%\openhop-setup\dashboard.py" %*
+        exit /b %errorlevel%
+    )
+    echo Python 3 not found. Please install Python 3. >&2
+    exit /b 1
 )
 
-REM Check in project directory
-set SCRIPT_DIR=%~dp0
-if exist "%SCRIPT_DIR%..\dashboard\dashboard.py" (
-    python "%SCRIPT_DIR%..\dashboard\dashboard.py"
-    exit /b 0
-)
-
-echo Dashboard not found. Please run installers\install.ps1 first.
-pause
+echo sethop-dash not found. Please run installers\install.ps1 first. >&2
 exit /b 1

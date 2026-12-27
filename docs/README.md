@@ -1,4 +1,4 @@
-# openhop automated setup
+# sethop
 
 Automated installer for openhop on Windows, Linux, and macOS.
 
@@ -209,7 +209,7 @@ A beautiful interactive CLI dashboard is included for real-time monitoring:
 **Linux / macOS:**
 ```bash
 # From anywhere (after installation)
-opencode-dashboard
+sethop-dash
 
 # Or from project directory
 ./dashboard/dashboard-launcher.sh
@@ -218,24 +218,24 @@ opencode-dashboard
 **Windows:**
 ```cmd
 # From anywhere (after installation)
-opencode-dashboard
+sethop-dash
 
 # Or from project directory
 dashboard\dashboard.bat
 ```
 
 **Dashboard Features:**
-- 🚀 Real-time WARP status monitoring
-- 📊 Connection statistics and rotation count
-- 🔍 Service status (systemd/launchd/Windows Services)
-- 🎯 Quota hit detection from OpenCode logs
-- ⌨️ Interactive controls:
-  - `[H]` Hop (force new IP)
-  - `[D]` Doctor (health check)
-  - `[T]` Toggle mode (unlimited/account)
-  - `[R]` Refresh dashboard
-  - `[Q]` Quit
-  - `[?]` Help
+- Real-time WARP link monitoring (with Cloudflare trace fallback)
+- Live service status (`guard`, `keeper`, `warp-svc`, `launchd`, Windows)
+- OpenCode quota hit detection (logfmt-aware timestamps & messages)
+- Scrollable Activity & OpenCode log viewer (`[l]`), command output viewer (`[o]`), and Help/diagnostics (`[?]`)
+- Interactive controls:
+  - `[h]` Hop (force new IP)
+  - `[d]` Doctor (health check)
+  - `[t]` Toggle mode (unlimited/account, with confirmation)
+  - `[c]` / `[s]` Connect / disconnect WARP
+  - `[1]` / `[0]` Start / stop services
+  - `[r]` Refresh · `[p]` Pause · `[+/-]` Interval · `[q]` Quit
 
 The dashboard auto-refreshes every 2 seconds and shows:
 - Current mode (unlimited/account)
@@ -275,9 +275,9 @@ The lane shim handles everything automatically.
 
 **Manual controls:**
 ```bash
-opencode-unlimited-hop      # force fresh identity
-opencode-unlimited-doctor    # health check
-./dashboard                  # launch interactive dashboard
+opencode-unlimited-hop            # force fresh identity
+opencode-unlimited-doctor         # health check
+./dashboard/dashboard-launcher.sh # launch interactive dashboard
 ```
 
 **Check services:**
@@ -295,9 +295,9 @@ opencode
 
 **Manual controls:**
 ```bash
-opencode-unlimited-hop      # force fresh identity
-opencode-unlimited-doctor    # health check
-./dashboard                  # launch interactive dashboard
+opencode-unlimited-hop            # force fresh identity
+opencode-unlimited-doctor         # health check
+./dashboard/dashboard-launcher.sh # launch interactive dashboard
 ```
 
 **Check launchd agents:**
@@ -312,9 +312,10 @@ launchctl list | grep opencode
 ### Linux / macOS
 
 ```bash
-cd ~/Projects/v1/openhop-setup
+cd <repo-dir>
 ./installers/toggle.sh unlimited   # enable routing
 ./installers/toggle.sh account     # disable routing
+./installers/toggle.sh status      # show current mode
 ```
 
 ### Windows
@@ -509,7 +510,7 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 ### File Locations
 
 **Windows:**
-- openhop: `%LOCALAPPDATA%\openhop-setup\openhop.exe`
+- openhop: `%LOCALAPPDATA%\sethop\openhop.exe`
 - WARP: `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\`
 - Config: `%LOCALAPPDATA%\openhop\`
 

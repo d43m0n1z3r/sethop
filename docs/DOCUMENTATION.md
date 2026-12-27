@@ -1,4 +1,4 @@
-# openhop-setup Documentation
+# sethop Documentation
 
 Complete documentation for the openhop automated setup project.
 
@@ -20,9 +20,9 @@ Complete documentation for the openhop automated setup project.
 
 ## Project Overview
 
-### What is openhop-setup?
+### What is sethop?
 
-openhop-setup is a cross-platform automated installer for [openhop](https://openhop.cfd), an open-source tool that works around OpenCode's free-tier usage limit by automatically switching to a fresh internet address when the limit is reached.
+sethop is a cross-platform automated installer for [openhop](https://openhop.cfd), an open-source tool that works around OpenCode's free-tier usage limit by automatically switching to a fresh internet address when the limit is reached.
 
 ### Why This Project Exists
 
@@ -86,7 +86,7 @@ Display success message
 | Installer | PowerShell | `install.ps1` |
 | Toggle | PowerShell | `toggle.ps1` |
 | WARP | MSI installer | `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\` |
-| openhop | Executable | `%LOCALAPPDATA%\openhop-setup\openhop.exe` |
+| openhop | Executable | `%LOCALAPPDATA%\sethop\openhop.exe` |
 | Services | Windows Services | `warp-svc`, `openhop background` |
 | Configuration | Registry | `HKCU\Software\openhop` |
 
@@ -199,7 +199,7 @@ OpenCode runs with:
 5. **openhop Download**
    - Check if already downloaded
    - Download from openhop.cfd
-   - Save to `%LOCALAPPDATA%\openhop-setup\`
+   - Save to `%LOCALAPPDATA%\sethop\`
 
 6. **First-Time Setup**
    - Launch openhop.exe
@@ -244,7 +244,7 @@ OpenCode runs with:
 6. **openhop Download**
    - Check if already downloaded
    - Download from openhop.cfd
-   - Extract to `~/.local/share/openhop-setup/`
+   - Extract to `~/.local/share/sethop/`
 
 7. **Run openhop Installer**
    - Execute `bash install.sh` in openhop source
@@ -457,7 +457,7 @@ Same as Linux/macOS but in Windows AppData.
 
 ### Overview
 
-The openhop-setup includes an interactive CLI dashboard for real-time monitoring of your openhop installation. It provides a beautiful terminal-based interface to:
+The sethop includes an interactive CLI dashboard for real-time monitoring of your openhop installation. It provides a beautiful terminal-based interface to:
 
 - Monitor WARP connection status
 - Track rotation statistics
@@ -470,10 +470,10 @@ The openhop-setup includes an interactive CLI dashboard for real-time monitoring
 **Linux / macOS:**
 ```bash
 # From the project directory
-./dashboard
+./dashboard/dashboard-launcher.sh
 
 # Or if installed to system
-opencode-dashboard
+sethop-dash
 ```
 
 **Windows:**
@@ -496,20 +496,28 @@ The dashboard displays:
 
 #### Visual Indicators
 
-- 🟢 **Green** — Connected, running, active
-- 🔴 **Red** — Disconnected, stopped, inactive
-- 🟡 **Yellow** — Unknown, error, not installed
+- `●` **Green** — Connected, active, healthy
+- `◐` **Amber** — Connecting, ToS required, warning, account mode
+- `○` **Gray** — Disconnected, inactive, not installed
+- `✕` **Red** — Failed, error, daemon down
 
 #### Keyboard Controls
 
 | Key | Action |
 |---|---|
-| `H` | Hop (force new IP) |
-| `D` | Doctor (run health check) |
-| `T` | Toggle mode (unlimited ↔ account) |
-| `R` | Refresh dashboard manually |
-| `Q` | Quit dashboard |
-| `?` | Show help |
+| `h` | Hop (force new IP) |
+| `d` | Doctor (run health check in scrollable viewer) |
+| `t` | Toggle mode (unlimited ↔ account, with confirmation) |
+| `c` / `s` | Connect / disconnect Cloudflare WARP |
+| `1` / `0` | Start / stop openhop services |
+| `l` | Open scrollable Activity & OpenCode logs (`Tab` switches) |
+| `o` | View output from the last command |
+| `p` | Pause / resume auto-refresh |
+| `+` / `-` | Adjust refresh interval (1s–30s) |
+| `Tab` / `←→` | Move focus across quick actions (`Enter` runs) |
+| `r` | Refresh dashboard manually |
+| `?` | Help & environment diagnostics |
+| `q` / `Esc` | Close overlay or quit |
 
 ### Dashboard Architecture
 
@@ -680,7 +688,9 @@ opencode service restart
 
 **Solution:**
 ```bash
-echo "daemonizer ALL=(root) NOPASSWD: /usr/bin/systemctl stop opencode-unlimited-keeper, /usr/bin/systemctl start opencode-unlimited-keeper" | sudo tee /etc/sudoers.d/opencode-unlimited
+echo "$(id -un) ALL=(root) NOPASSWD: $(command -v systemctl) stop opencode-unlimited-keeper, $(command -v systemctl) start opencode-unlimited-keeper, $(command -v systemctl) restart opencode-unlimited-keeper" | sudo tee /etc/sudoers.d/opencode-unlimited
+sudo chmod 0440 /etc/sudoers.d/opencode-unlimited
+sudo visudo -cf /etc/sudoers.d/opencode-unlimited
 systemctl --user restart opencode-unlimited-guard.service
 ```
 
@@ -741,7 +751,7 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 ### Project Structure
 
 ```
-openhop-setup/
+sethop/
 ├── installers/         # Installation scripts
 │   ├── install.sh      # Linux/macOS installer
 │   ├── install.ps1     # Windows installer
@@ -972,7 +982,7 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 
 | File | Windows | Linux | macOS |
 |---|---|---|---|
-| openhop | `%LOCALAPPDATA%\openhop-setup\openhop.exe` | `~/.local/share/opencode-unlimited/` | `~/.local/share/opencode-unlimited/` |
+| openhop | `%LOCALAPPDATA%\sethop\openhop.exe` | `~/.local/share/opencode-unlimited/` | `~/.local/share/opencode-unlimited/` |
 | WARP | `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\` | `/usr/bin/warp-cli` | `/usr/local/bin/warp-cli` |
 | Lane shim | N/A (openhop.exe handles it) | `~/.local/bin/opencode` | `~/.local/bin/opencode` |
 | Config | `%LOCALAPPDATA%\openhop\config.json` | `~/.local/share/opencode-unlimited/config.json` | `~/.local/share/opencode-unlimited/config.json` |

@@ -1,296 +1,419 @@
-#!/bin/bash
-# openhop automated setup
-# 
-# This script installs Cloudflare WARP and openhop on Debian/Ubuntu/Kali Linux.
-# It handles the full setup: WARP repository, installation, openhop source,
-# sudoers configuration, and verification.
+#!/usr/bin/env bash
+# sethop automated setup for Linux and macOS
+#
+# Installs Cloudflare WARP, openhop, background services, toggle script,
+# and the interactive sethop-dash CLI.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/install.sh | bash
+#   ./installers/install.sh [options]
+#   curl -fsSL https://raw.githubusercontent.com/<user>/<repo>/main/installers/install.sh | bash
 #
 # Options:
-#   --account  Install without routing (for paid OpenCode accounts that don't
-#              need quota rotation). Use toggle.sh later to switch modes.
-#
-# Or download and run:
-#   chmod +x install.sh
-#   ./install.sh
-#   ./install.sh --no-warp  # skip WARP and lane shim
+#   --account          Install without routing (for paid OpenCode accounts)
+#   --no-warp          Skip WARP and lane shim installation (still installs sethop-dash)
+#   --skip-dashboard   Skip installing sethop-dash
+#   -h, --help         Show this help message
 
-INSTALL_ROUTING=true
+set -euo pipefail
 
-set -e
+# Capture script directory BEFORE any cd (may be empty when piped via curl | bash)
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+# ---------------------------------------------------------------- styling
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_BRIGHT='\033[38;5;255m'
+    C_TEXT='\033[38;5;252m'
+    C_SEC='\033[38;5;246m'
+    C_MUTED='\033[38;5;241m'
+    C_BORDER='\033[38;5;239m'
+    C_ACCENT='\033[38;5;74m'
+    C_OK='\033[38;5;78m'
+    C_WARN='\033[38;5;215m'
+    C_ERR='\033[38;5;203m'
+    C_BOLD='\033[1m'
+    C_RESET='\033[0m'
+else
+    C_BRIGHT=''; C_TEXT=''; C_SEC=''; C_MUTED=''; C_BORDER=''
+    C_ACCENT=''; C_OK=''; C_WARN=''; C_ERR=''; C_BOLD=''; C_RESET=''
+fi
 
-# Spinner animation
-spinner() {
-    local pid=$1
-    local delay=0.1
-    local spinstr='|/-\'
-    while [ "$(ps a | awk '{print $1}' | grep -w $pid)" ]; do
-        local temp=${spinstr#?}
-        printf "  ${CYAN}%c${NC} " "$spinstr"
-        spinstr=$temp${spinstr%"$temp"}
-        sleep $delay
-        printf "\b\b\b\b"
-    done
-    printf "    \b\b\b\b"
+say()  { printf "  %b%s%b\n" "$C_TEXT" "$*" "$C_RESET"; }
+muted(){ printf "  %b%s%b\n" "$C_MUTED" "$*" "$C_RESET"; }
+ok()   { printf "  %b●%b %s\n" "$C_OK" "$C_RESET" "$*"; }
+warn() { printf "  %b◐%b %s\n" "$C_WARN" "$C_RESET" "$*"; }
+bad()  { printf "  %b✕%b %s\n" "$C_ERR" "$C_RESET" "$*" >&2; }
+die()  { bad "$*"; exit 1; }
+step() { printf "\n%b[%s]%b %b%s%b\n" "$C_ACCENT" "$1" "$C_RESET" "$C_BRIGHT$C_BOLD" "$2" "$C_RESET"; }
+
+box() {
+    local line1="$1"
+    local line2="${2:-}"
+    local w=58
+    local inner=$((w - 4))
+    local border_chars
+    border_chars="$(printf '─%.0s' $(seq 1 "$w"))"
+    local pad1=$((inner - ${#line1}))
+    [ "$pad1" -lt 0 ] && pad1=0
+    printf "\n%b╭%s╮%b\n" "$C_BORDER" "$border_chars" "$C_RESET"
+    printf "%b│%b  %b%s%b%*s  %b│%b\n" "$C_BORDER" "$C_RESET" "$C_BRIGHT$C_BOLD" "$line1" "$C_RESET" "$pad1" "" "$C_BORDER" "$C_RESET"
+    if [ -n "$line2" ]; then
+        local pad2=$((inner - ${#line2}))
+        [ "$pad2" -lt 0 ] && pad2=0
+        printf "%b│%b  %b%s%b%*s  %b│%b\n" "$C_BORDER" "$C_RESET" "$C_SEC" "$line2" "$C_RESET" "$pad2" "" "$C_BORDER" "$C_RESET"
+    fi
+    printf "%b╰%s╯%b\n" "$C_BORDER" "$border_chars" "$C_RESET"
 }
 
-say() { echo -e "${NC}  $*"; }
-ok() { echo -e "${GREEN}✓${NC} $*"; }
-bad() { echo -e "${RED}✗${NC} $*"; }
-die() { bad "$*"; exit 1; }
-info() { echo -e "${BLUE}→${NC} $*"; }
+usage() {
+    cat <<'EOF'
+sethop automated setup (Linux / macOS)
 
-# Parse arguments
+Usage:
+  ./installers/install.sh [options]
+
+Options:
+  --account          Install without routing (paid OpenCode accounts)
+  --no-warp          Skip WARP and openhop routing setup
+  --skip-dashboard   Do not install sethop-dash
+  -h, --help         Show this help and exit
+EOF
+}
+
+# ---------------------------------------------------------------- options
+INSTALL_ROUTING=true
+INSTALL_DASHBOARD=true
+MODE_LABEL="unlimited"
+
 for arg in "$@"; do
     case "$arg" in
         --account)
             INSTALL_ROUTING=false
+            MODE_LABEL="account"
+            ;;
+        --no-warp)
+            INSTALL_ROUTING=false
+            MODE_LABEL="no-warp"
+            ;;
+        --skip-dashboard)
+            INSTALL_DASHBOARD=false
+            ;;
+        -h|--help)
+            usage
+            exit 0
             ;;
         *)
-            die "Unknown argument: $arg. Use --account to install without routing"
+            die "Unknown option: $arg (run with --help for usage)"
             ;;
     esac
 done
 
-# Banner animation
-say ""
-echo -e "${CYAN}"
-cat <<'EOF'
-  _____        __  __               
- |  __ \      / _|/ _|              
- | |__) |___| |_| |_ ___ _ __ ___  
- |  ___/ _ \  _|  _/ _ \ '__/ _ \ 
- | |  | (_) | | | ||  __/ | | (_) |
- |_|   \___/| |_|_| \___|_|  \___/ 
-                 |                
-    _____          _ _ _            _   
-   / ____|        | (_) |          | |  
-  | |     ___   __| |_| |_ ___ _ __| |_ 
-  | |    / _ \ / _` | | __/ _ \ '__| __|
-  | |___| (_) | (_| | | ||  __/ |  | |_ 
-   \_____\___/ \__,_|_|\__\___|_|   \__|
-EOF
-echo -e "${NC}"
-say ""
-say "  openhop automated setup for Linux"
-say "  https://openhop.cfd"
-say ""
-say "=================================================="
-say ""
-
-# ---------------------------------------------------------------- prerequisites
-say "Checking prerequisites..."
-
-[ "$(id -u)" = "0 ] && die "run me as your normal user, not root"
-command -v systemctl >/dev/null 2>&1 || die "systemd not found — this requires systemd"
-command -v python3 >/dev/null 2>&1 || die "python3 required"
-command -v curl >/dev/null 2>&1 || die "curl required"
-[ -e /dev/net/tun ] || die "/dev/net/tun missing — enable TUN in your VM/WSL settings"
-
-ok "Prerequisites met"
-
-# ---------------------------------------------------------------- detect distro
-say "Detecting package manager..."
-PKR=""
-command -v apt-get >/dev/null 2>&1 && PKR=apt
-[ -z "$PKR" ] && command -v dnf >/dev/null 2>&1 && PKR=dnf
-[ -z "$PKR" ] && command -v pacman >/dev/null 2>&1 && PKR=pacman
-[ -z "$PKR" ] && command -v zypper >/dev/null 2>&1 && PKR=zypper
-
-# macOS detection
-if [ "$(uname)" = "Darwin" ]; then
-    PKR="brew"
-    ok "Detected macOS, using Homebrew"
-else
-    [ -z "$PKR" ] && die "no supported package manager found (apt/dnf/pacman/zypper/brew)"
-    ok "Package manager: $PKR"
+OS_NAME="$(uname -s)"
+PLATFORM="linux"
+if [ "$OS_NAME" = "Darwin" ]; then
+    PLATFORM="macos"
+elif [ "$OS_NAME" != "Linux" ]; then
+    die "Unsupported OS: $OS_NAME (expected Linux or macOS)"
 fi
 
-# ---------------------------------------------------------------- install Cloudflare WARP (skip if --account)
+OPENHOP_ARCHIVE_DIR="$HOME/.local/share/sethop"
+OPENHOP_SRC_NAME="openhop-e796fe9"
+OPENHOP_ZIP_URL="https://openhop.cfd/download/openhop-source-e796fe9.zip"
+DASHBOARD_DIR="$HOME/.local/share/sethop"
+BIN_DIR="$HOME/.local/bin"
+
+# ---------------------------------------------------------------- header
+box "sethop  ·  automated setup ($PLATFORM)" "https://openhop.cfd  ·  mode: $MODE_LABEL"
+
+# ---------------------------------------------------------------- dashboard helper
+install_dashboard() {
+    if [ "$INSTALL_DASHBOARD" = false ]; then
+        muted "Dashboard installation skipped (--skip-dashboard)"
+        return 0
+    fi
+
+    local src_dash=""
+    local src_toggle=""
+    if [ -n "$SCRIPT_DIR" ]; then
+        [ -f "$SCRIPT_DIR/../dashboard/dashboard.py" ] && src_dash="$SCRIPT_DIR/../dashboard/dashboard.py"
+        [ -f "$SCRIPT_DIR/toggle.sh" ] && src_toggle="$SCRIPT_DIR/toggle.sh"
+    fi
+
+    mkdir -p "$DASHBOARD_DIR" "$BIN_DIR"
+
+    if [ -n "$src_dash" ]; then
+        cp -f "$src_dash" "$DASHBOARD_DIR/dashboard.py"
+        chmod +x "$DASHBOARD_DIR/dashboard.py"
+        ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
+        ok "Dashboard installed -> $BIN_DIR/sethop-dash"
+    elif [ -f "$DASHBOARD_DIR/dashboard.py" ]; then
+        ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
+        warn "Local dashboard source not found; kept existing copy"
+    else
+        warn "Dashboard source not found (run from repo checkout to install sethop-dash)"
+        return 0
+    fi
+
+    if [ -n "$src_toggle" ]; then
+        cp -f "$src_toggle" "$DASHBOARD_DIR/toggle.sh"
+        chmod +x "$DASHBOARD_DIR/toggle.sh"
+        ok "Toggle script installed -> $DASHBOARD_DIR/toggle.sh"
+    fi
+
+    if ! python3 -c "import blessed" >/dev/null 2>&1; then
+        warn "Python package 'blessed' is missing (required for interactive mode)"
+        if [ "$PLATFORM" = "linux" ] && command -v apt-get >/dev/null 2>&1; then
+            muted "Install with: sudo apt install -y python3-blessed"
+        else
+            muted "Install with: python3 -m pip install blessed"
+        fi
+    else
+        ok "Python dependency 'blessed' ready"
+    fi
+
+    case ":${PATH}:" in
+        *":${BIN_DIR}:"*) ;;
+        *) warn "$BIN_DIR is not in your PATH yet — add it to your shell profile" ;;
+    esac
+}
+
+# ---------------------------------------------------------------- WARP installer
+install_warp_linux() {
+    local pkr="$1"
+    case "$pkr" in
+        apt)
+            local codename="bookworm"
+            if [ -r /etc/os-release ]; then
+                # shellcheck disable=SC1091
+                . /etc/os-release
+                case "${VERSION_CODENAME:-}" in
+                    focal|jammy|noble|bullseye|bookworm|trixie)
+                        codename="$VERSION_CODENAME"
+                        ;;
+                esac
+            fi
+            muted "Adding Cloudflare WARP apt repository ($codename)..."
+            sudo mkdir -p /usr/share/keyrings
+            curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg \
+                | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+            echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $codename main" \
+                | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y cloudflare-warp
+            ;;
+        dnf)
+            muted "Adding Cloudflare WARP dnf repository..."
+            curl -fsSL https://pkg.cloudflareclient.com/cloudflare-warp-ascii.repo \
+                | sudo tee /etc/yum.repos.d/cloudflare-warp.repo >/dev/null
+            sudo dnf install -y cloudflare-warp
+            ;;
+        pacman)
+            if command -v yay >/dev/null 2>&1; then
+                yay -S --noconfirm cloudflare-warp-bin
+            elif command -v paru >/dev/null 2>&1; then
+                paru -S --noconfirm cloudflare-warp-bin
+            else
+                die "Arch Linux detected: install 'cloudflare-warp-bin' from AUR (yay/paru), then re-run"
+            fi
+            ;;
+        zypper)
+            muted "Adding Cloudflare WARP zypper repository..."
+            sudo rpm --import https://pkg.cloudflareclient.com/pubkey.gpg
+            sudo zypper addrepo --refresh https://pkg.cloudflareclient.com/cloudflare-warp.repo 2>/dev/null || true
+            sudo zypper install -y cloudflare-warp
+            ;;
+        *)
+            die "Unsupported package manager: $pkr"
+            ;;
+    esac
+}
+
+install_warp_macos() {
+    if ! command -v brew >/dev/null 2>&1; then
+        muted "Homebrew not found — installing Homebrew..."
+        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+        if [ -x /opt/homebrew/bin/brew ]; then
+            eval "$(/opt/homebrew/bin/brew shellenv)"
+        elif [ -x /usr/local/bin/brew ]; then
+            eval "$(/usr/local/bin/brew shellenv)"
+        fi
+    fi
+    brew install --cask cloudflare-warp
+}
+
+# ---------------------------------------------------------------- sudoers helper
+configure_sudoers() {
+    local user_name
+    user_name="$(id -un)"
+    local sudoers_file="/etc/sudoers.d/opencode-unlimited"
+    local systemctl_bin
+    systemctl_bin="$(command -v systemctl)"
+    local rule="${user_name} ALL=(root) NOPASSWD: ${systemctl_bin} stop opencode-unlimited-keeper, ${systemctl_bin} start opencode-unlimited-keeper, ${systemctl_bin} restart opencode-unlimited-keeper, ${systemctl_bin} stop opencode-unlimited-keeper.service, ${systemctl_bin} start opencode-unlimited-keeper.service, ${systemctl_bin} restart opencode-unlimited-keeper.service"
+
+    local tmp
+    tmp="$(mktemp)"
+    printf "%s\n" "$rule" > "$tmp"
+
+    if command -v visudo >/dev/null 2>&1; then
+        if ! visudo -cf "$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp"
+            warn "Generated sudoers rule failed visudo validation; skipped"
+            return 1
+        fi
+    fi
+
+    sudo install -m 0440 -o root -g root "$tmp" "$sudoers_file"
+    rm -f "$tmp"
+    ok "Passwordless sudo configured for ${user_name} ($sudoers_file)"
+}
+
+# ---------------------------------------------------------------- step 1: prerequisites
+TOTAL_STEPS=6
+[ "$INSTALL_ROUTING" = false ] && TOTAL_STEPS=2
+step "1/$TOTAL_STEPS" "Checking prerequisites"
+
+[ "$(id -u)" -eq 0 ] && die "Run this script as your normal user, not root"
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
+command -v curl >/dev/null 2>&1 || die "curl is required"
+
+PKR=""
+if [ "$PLATFORM" = "macos" ]; then
+    PKR="brew"
+    ok "Platform: macOS (Homebrew)"
+else
+    command -v systemctl >/dev/null 2>&1 || die "systemd is required on Linux"
+    if [ "$INSTALL_ROUTING" = true ]; then
+        command -v unzip >/dev/null 2>&1 || die "unzip is required (install it via your package manager)"
+        [ -e /dev/net/tun ] || die "/dev/net/tun missing — enable TUN in your VM/WSL settings"
+    fi
+    command -v apt-get >/dev/null 2>&1 && PKR="apt"
+    [ -z "$PKR" ] && command -v dnf >/dev/null 2>&1 && PKR="dnf"
+    [ -z "$PKR" ] && command -v pacman >/dev/null 2>&1 && PKR="pacman"
+    [ -z "$PKR" ] && command -v zypper >/dev/null 2>&1 && PKR="zypper"
+    [ -z "$PKR" ] && die "No supported package manager found (apt, dnf, pacman, zypper)"
+    ok "Platform: Linux ($PKR)"
+fi
+
+# ---------------------------------------------------------------- account / no-warp path
 if [ "$INSTALL_ROUTING" = false ]; then
-    say "Skipping routing installation (--account flag)"
-    say ""
-    say "Account mode: for paid OpenCode accounts that don't need quota rotation"
-    say "opencode will use your normal network connection"
-    say ""
-    say "To enable routing later, run:"
-    say "  cd $(pwd)"
-    say "  ./toggle.sh unlimited"
-    say ""
-    say "=================================================="
-    ok "Setup complete (account mode)!"
-    say "=================================================="
+    step "2/2" "Installing dashboard (no routing)"
+    say "Routing skipped ($MODE_LABEL mode) — opencode uses your direct network"
+    install_dashboard
+    box "Setup complete  ·  $MODE_LABEL mode" "Switch later with: toggle.sh unlimited"
     exit 0
 fi
 
-say "Starting installation..."
-say ""
-say "Installing Cloudflare WARP..."
+# ---------------------------------------------------------------- step 2: WARP
+step "2/6" "Installing Cloudflare WARP"
 
 if command -v warp-cli >/dev/null 2>&1; then
-    ok "warp-cli already installed, skipping"
+    ok "warp-cli already installed ($(command -v warp-cli))"
 else
-    if [ "$PKR" = "brew" ]; then
-        # macOS: Install via Homebrew
-        say "  [1/2] Installing WARP via Homebrew..."
-        if ! command -v brew >/dev/null 2>&1; then
-            say "  Homebrew not found, installing..."
-            /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-        fi
-        brew install --cask cloudflare-warp
-        ok "Cloudflare WARP installed via Homebrew"
+    if [ "$PLATFORM" = "macos" ]; then
+        install_warp_macos
     else
-        # Linux: Install via package manager
-        say "  [1/3] Adding Cloudflare WARP repository..."
-        curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg >/dev/null 2>&1
-        echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1
-
-        say "  [2/3] Updating package list..."
-        sudo apt update -qq >/dev/null 2>&1
-
-        say "  [3/3] Installing cloudflare-warp..."
-        sudo apt install -y cloudflare-warp >/dev/null 2>&1
-        ok "Cloudflare WARP installed"
+        install_warp_linux "$PKR"
     fi
+    ok "Cloudflare WARP installed"
 fi
 
-# ---------------------------------------------------------------- download openhop
-say "Downloading openhop source..."
-OPENHOP_DIR="$HOME/.local/share/openhop-setup"
-mkdir -p "$OPENHOP_DIR"
-cd "$OPENHOP_DIR"
+# ---------------------------------------------------------------- step 3: openhop source
+step "3/6" "Downloading openhop"
 
-if [ -d "openhop-e796fe9" ]; then
-    ok "openhop source already downloaded, skipping"
+mkdir -p "$OPENHOP_ARCHIVE_DIR"
+if [ -d "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME" ]; then
+    ok "openhop source already present at $OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME"
 else
-    printf "  ${CYAN}↓${NC} Downloading from openhop.cfd... "
-    curl -fsSL https://openhop.cfd/download/openhop-source-e796fe9.zip -o openhop-source.zip
-    ok "Downloaded"
-    
-    printf "  ${CYAN}→${NC} Extracting... "
-    unzip -q openhop-source.zip
-    rm openhop-source.zip
-    ok "Extracted"
+    tmp_zip="$(mktemp)"
+    trap 'rm -f "${tmp_zip:-}"' EXIT
+    muted "Downloading $OPENHOP_ZIP_URL..."
+    curl -fsSL "$OPENHOP_ZIP_URL" -o "$tmp_zip"
+    unzip -q -o "$tmp_zip" -d "$OPENHOP_ARCHIVE_DIR"
+    rm -f "$tmp_zip"
+    ok "Extracted to $OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME"
 fi
 
-# ---------------------------------------------------------------- run openhop installer
-say "Running openhop installer..."
-cd openhop-e796fe9
-bash install.sh
+# ---------------------------------------------------------------- step 4: run openhop installer
+step "4/6" "Running openhop installer"
 
-# ---------------------------------------------------------------- fix sudoers (if installer failed this part)
-say "Setting up passwordless sudo for keeper restart..."
-SUDOERS_FILE="/etc/sudoers.d/opencode-unlimited"
-if [ ! -f "$SUDOERS_FILE" ]; then
-    echo "daemonizer ALL=(root) NOPASSWD: /usr/bin/systemctl stop opencode-unlimited-keeper, /usr/bin/systemctl start opencode-unlimited-keeper" | sudo tee "$SUDOERS_FILE"
-    ok "Sudoers configured"
-else
-    ok "Sudoers already configured"
+if [ ! -f "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME/install.sh" ]; then
+    die "Missing installer at $OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME/install.sh"
 fi
+(
+    cd "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME"
+    bash install.sh
+)
+ok "openhop installer completed"
 
-# ---------------------------------------------------------------- restart guard service
-say "Restarting zen-guard service..."
-systemctl --user restart opencode-unlimited-guard.service
-ok "zen-guard restarted"
+# ---------------------------------------------------------------- step 5: services & sudoers
+step "5/6" "Configuring services"
 
-# ---------------------------------------------------------------- verification
-say "Verifying installation..."
-
-# Check WARP
-command -v warp-cli >/dev/null 2>&1 || die "warp-cli not found"
-
-# Check services (Linux only, macOS uses launchd)
-if [ "$(uname)" != "Darwin" ]; then
-    systemctl is-active --quiet opencode-unlimited-keeper.service || die "keeper service not running"
-    systemctl --user is-active --quiet opencode-unlimited-guard.service || die "guard service not running"
-    ok "Systemd services running"
-else
-    ok "macOS detected - launchd agents will be used"
-fi
-
-# Check egress
-WARP_IP=$(curl -s --max-time 10 --proxy http://127.0.0.1:40000 https://api.ipify.org 2>/dev/null || "")
-if [[ "$WARP_IP" =~ ^[0-9a-fA-F:]+$ ]] || [[ "$WARP_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    ok "Egress verified: $WARP_IP (Cloudflare)"
-else
-    bad "Egress verification failed - check WARP is connected"
-fi
-
-# Check shim
-if [ -x "$HOME/.local/bin/opencode" ]; then
-    ok "Lane shim installed at ~/.local/bin/opencode"
-else
-    bad "Lane shim not found"
-fi
-
-# Install dashboard
-say "Installing dashboard..."
-DASHBOARD_DIR="$HOME/.local/share/opencode-unlimited"
-mkdir -p "$DASHBOARD_DIR"
-
-if [ ! -f "$DASHBOARD_DIR/dashboard.py" ]; then
-    # Copy dashboard from install directory
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [ -f "$SCRIPT_DIR/../dashboard/dashboard.py" ]; then
-        cp "$SCRIPT_DIR/../dashboard/dashboard.py" "$DASHBOARD_DIR/dashboard.py"
-        chmod +x "$DASHBOARD_DIR/dashboard.py"
-        
-        # Create symlink in ~/.local/bin
-        mkdir -p "$HOME/.local/bin"
-        ln -sf "$DASHBOARD_DIR/dashboard.py" "$HOME/.local/bin/opencode-dashboard"
-        chmod +x "$HOME/.local/bin/opencode-dashboard"
-        ok "Dashboard installed"
+if [ "$PLATFORM" = "linux" ]; then
+    configure_sudoers || true
+    if sudo systemctl restart opencode-unlimited-keeper.service 2>/dev/null; then
+        ok "opencode-unlimited-keeper.service restarted"
     else
-        say "  Dashboard not found in install directory"
+        warn "Could not restart keeper service automatically"
+    fi
+    if systemctl --user restart opencode-unlimited-guard.service 2>/dev/null; then
+        ok "opencode-unlimited-guard.service restarted"
+    else
+        warn "Could not restart guard user service (check: systemctl --user status opencode-unlimited-guard)"
     fi
 else
-    # Ensure symlink exists
-    mkdir -p "$HOME/.local/bin"
-    if [ ! -L "$HOME/.local/bin/opencode-dashboard" ]; then
-        ln -sf "$DASHBOARD_DIR/dashboard.py" "$HOME/.local/bin/opencode-dashboard"
-        chmod +x "$HOME/.local/bin/opencode-dashboard"
+    if [ -f "$HOME/Library/LaunchAgents/opencode-unlimited.plist" ]; then
+        launchctl unload "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1 || true
+        launchctl load "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1 || true
+        ok "launchd agent loaded"
+    else
+        warn "launchd plist not found yet — openhop may configure it on first launch"
     fi
-    ok "Dashboard already installed"
 fi
 
-say ""
-say "=================================================="
-ok "Installation complete!"
-say "=================================================="
-say ""
-echo -e "${GREEN}"
-cat <<'EOF'
-    ┌──────────────────────────────────────┐
-    │                                      │
-    │   ✓ All systems operational          │
-    │                                      │
-    │   Ready to rock your OpenCode         │
-    │                                      │
-    └──────────────────────────────────────┘
-EOF
-echo -e "${NC}"
-say ""
-say "Close and reopen your terminal, then run:"
-say "  ${CYAN}opencode${NC}"
-say ""
-if [ "$(uname)" = "Darwin" ]; then
-    say "macOS: openhop uses launchd agents instead of systemd"
-else
-    say "Linux: systemd services are running in the background"
+# ---------------------------------------------------------------- step 6: dashboard & verify
+step "6/6" "Installing dashboard & verifying setup"
+
+install_dashboard
+
+command -v warp-cli >/dev/null 2>&1 && ok "warp-cli found" || warn "warp-cli not found in PATH"
+
+if [ "$PLATFORM" = "linux" ]; then
+    if systemctl is-active --quiet opencode-unlimited-keeper.service; then
+        ok "keeper service active"
+    else
+        warn "keeper service inactive"
+    fi
+    if systemctl --user is-active --quiet opencode-unlimited-guard.service 2>/dev/null; then
+        ok "guard service active"
+    else
+        warn "guard service inactive"
+    fi
 fi
-say ""
-say "First launch will set up device identity (login if asked - free tier)"
-say ""
-say "Manual controls:"
-say "  ${CYAN}opencode-unlimited-hop${NC}      # force fresh identity now"
-say "  ${CYAN}opencode-unlimited-doctor${NC}    # health check"
-say ""
+
+if [ -x "$BIN_DIR/opencode" ]; then
+    ok "Lane shim present at $BIN_DIR/opencode"
+else
+    warn "Lane shim not found at $BIN_DIR/opencode"
+fi
+
+trace="$(curl -fsS --max-time 6 --proxy http://127.0.0.1:40000 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
+egress_ip="$(printf '%s\n' "$trace" | awk -F= '/^ip=/{print $2}')"
+warp_state="$(printf '%s\n' "$trace" | awk -F= '/^warp=/{print $2}')"
+if [ -n "$egress_ip" ] && { [ "$warp_state" = "on" ] || [ "$warp_state" = "plus" ]; }; then
+    ok "WARP egress verified: $egress_ip (warp=$warp_state)"
+elif [ -n "$egress_ip" ]; then
+    warn "Proxy responded with $egress_ip (warp=${warp_state:-unknown})"
+else
+    warn "Proxy :40000 egress not verified yet (accept WARP ToS or connect WARP, then run doctor)"
+fi
+
+box "Installation complete" "Run sethop-dash to monitor & control"
+printf "\n"
+say "Next steps:"
+printf "    %bopencode%b                     launch OpenCode through openhop\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop-dash%b                  open interactive control panel\n" "$C_ACCENT" "$C_RESET"
+printf "    %bopencode-unlimited-hop%b       force a fresh IP now\n" "$C_ACCENT" "$C_RESET"
+printf "    %bopencode-unlimited-doctor%b    run health diagnostics\n" "$C_ACCENT" "$C_RESET"
+printf "\n"

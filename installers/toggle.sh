@@ -1,193 +1,270 @@
-#!/bin/bash
-# openhop mode toggle
-# 
+#!/usr/bin/env bash
+# sethop mode toggle for Linux and macOS
+#
 # Switch between routing modes:
 #   unlimited — WARP + lane shim + automatic rotation (free tier)
-#   account   — no routing, uses your OpenCode account directly
+#   account   — direct connection, no routing (paid OpenCode account)
+#   status    — show current detected mode without changing anything
 #
 # Usage:
-#   ./toggle.sh unlimited   # enable routing
-#   ./toggle.sh account     # disable routing
-#
-# This script should be in the same directory as install.sh
+#   ./installers/toggle.sh unlimited
+#   ./installers/toggle.sh account
+#   ./installers/toggle.sh status
 
-set -e
+set -euo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 
-say() { echo -e "${NC}  $*"; }
-ok() { echo -e "${GREEN}✓${NC} $*"; }
-bad() { echo -e "${RED}✗${NC} $*"; }
-die() { bad "$*"; exit 1; }
-info() { echo -e "${BLUE}→${NC} $*"; }
+# ---------------------------------------------------------------- styling
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_BRIGHT='\033[38;5;255m'
+    C_TEXT='\033[38;5;252m'
+    C_SEC='\033[38;5;246m'
+    C_MUTED='\033[38;5;241m'
+    C_BORDER='\033[38;5;239m'
+    C_ACCENT='\033[38;5;74m'
+    C_OK='\033[38;5;78m'
+    C_WARN='\033[38;5;215m'
+    C_ERR='\033[38;5;203m'
+    C_BOLD='\033[1m'
+    C_RESET='\033[0m'
+else
+    C_BRIGHT=''; C_TEXT=''; C_SEC=''; C_MUTED=''; C_BORDER=''
+    C_ACCENT=''; C_OK=''; C_WARN=''; C_ERR=''; C_BOLD=''; C_RESET=''
+fi
 
-[ "$#" -ne 1 ] && die "Usage: $0 <unlimited|account>"
+say()  { printf "  %b%s%b\n" "$C_TEXT" "$*" "$C_RESET"; }
+muted(){ printf "  %b%s%b\n" "$C_MUTED" "$*" "$C_RESET"; }
+ok()   { printf "  %b●%b %s\n" "$C_OK" "$C_RESET" "$*"; }
+warn() { printf "  %b◐%b %s\n" "$C_WARN" "$C_RESET" "$*"; }
+bad()  { printf "  %b✕%b %s\n" "$C_ERR" "$C_RESET" "$*" >&2; }
+die()  { bad "$*"; exit 1; }
+step() { printf "\n%b[%s]%b %b%s%b\n" "$C_ACCENT" "$1" "$C_RESET" "$C_BRIGHT$C_BOLD" "$2" "$C_RESET"; }
+
+box() {
+    local line1="$1"
+    local line2="${2:-}"
+    local w=58
+    local inner=$((w - 4))
+    local border_chars
+    border_chars="$(printf '─%.0s' $(seq 1 "$w"))"
+    local pad1=$((inner - ${#line1}))
+    [ "$pad1" -lt 0 ] && pad1=0
+    printf "\n%b╭%s╮%b\n" "$C_BORDER" "$border_chars" "$C_RESET"
+    printf "%b│%b  %b%s%b%*s  %b│%b\n" "$C_BORDER" "$C_RESET" "$C_BRIGHT$C_BOLD" "$line1" "$C_RESET" "$pad1" "" "$C_BORDER" "$C_RESET"
+    if [ -n "$line2" ]; then
+        local pad2=$((inner - ${#line2}))
+        [ "$pad2" -lt 0 ] && pad2=0
+        printf "%b│%b  %b%s%b%*s  %b│%b\n" "$C_BORDER" "$C_RESET" "$C_SEC" "$line2" "$C_RESET" "$pad2" "" "$C_BORDER" "$C_RESET"
+    fi
+    printf "%b╰%s╯%b\n" "$C_BORDER" "$border_chars" "$C_RESET"
+}
+
+PLATFORM="linux"
+[ "$(uname -s)" = "Darwin" ] && PLATFORM="macos"
+
+OPENHOP_ARCHIVE_DIR="$HOME/.local/share/sethop"
+OPENHOP_LEGACY_ARCHIVE_DIR="$HOME/.local/share/openhop-setup"
+OPENHOP_SRC_NAME="openhop-e796fe9"
+OPENHOP_DATA_DIR="$HOME/.local/share/opencode-unlimited"
+OPENHOP_SHIM="$HOME/.local/bin/opencode"
+REAL_OPENCODE="$HOME/.opencode/bin/opencode"
+PLIST="$HOME/Library/LaunchAgents/opencode-unlimited.plist"
+
+is_lane_shim() {
+    local path="$1"
+    [ -e "$path" ] || [ -L "$path" ] || return 1
+    if [ -L "$path" ]; then
+        local target
+        target="$(readlink "$path" 2>/dev/null || true)"
+        case "$target" in
+            *openhop*|*zen-lane*|*opencode-unlimited*) return 0 ;;
+        esac
+    fi
+    if [ -f "$path" ]; then
+        local head_bytes
+        head_bytes="$(head -c 2 "$path" 2>/dev/null || true)"
+        if [ "$head_bytes" = "#!" ]; then
+            if grep -qE "zen-lane|opencode-unlimited|openhop" "$path" 2>/dev/null; then
+                return 0
+            fi
+        fi
+    fi
+    return 1
+}
+
+detect_mode() {
+    if is_lane_shim "$OPENHOP_SHIM"; then
+        echo "unlimited"
+    elif [ -e "$OPENHOP_SHIM" ] || [ -e "$REAL_OPENCODE" ]; then
+        echo "account"
+    else
+        echo "uninstalled"
+    fi
+}
+
+configure_sudoers() {
+    local user_name
+    user_name="$(id -un)"
+    local sudoers_file="/etc/sudoers.d/opencode-unlimited"
+    local systemctl_bin
+    systemctl_bin="$(command -v systemctl)"
+    local rule="${user_name} ALL=(root) NOPASSWD: ${systemctl_bin} stop opencode-unlimited-keeper, ${systemctl_bin} start opencode-unlimited-keeper, ${systemctl_bin} restart opencode-unlimited-keeper, ${systemctl_bin} stop opencode-unlimited-keeper.service, ${systemctl_bin} start opencode-unlimited-keeper.service, ${systemctl_bin} restart opencode-unlimited-keeper.service"
+    local tmp
+    tmp="$(mktemp)"
+    printf "%s\n" "$rule" > "$tmp"
+    if command -v visudo >/dev/null 2>&1; then
+        if ! visudo -cf "$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp"
+            warn "Generated sudoers rule failed validation; skipped"
+            return 1
+        fi
+    fi
+    sudo install -m 0440 -o root -g root "$tmp" "$sudoers_file"
+    rm -f "$tmp"
+    ok "Sudoers configured for ${user_name}"
+}
+
+if [ "$#" -ne 1 ]; then
+    die "Usage: $0 <unlimited|account|status>"
+fi
 
 MODE="$1"
-
-say ""
-echo -e "${CYAN}"
-if [ "$MODE" = "unlimited" ]; then
-    cat <<'EOF'
-  ╔════════════════════════════════════════════════╗
-  ║                                               ║
-  ║   🚀 Activating Unlimited Mode                ║
-  ║                                               ║
-  ║   WARP + Lane Shim + Auto Rotation           ║
-  ║                                               ║
-  ╚════════════════════════════════════════════════╝
-EOF
-else
-    cat <<'EOF'
-  ╔════════════════════════════════════════════════╗
-  ║                                               ║
-  ║   🔒 Switching to Account Mode                ║
-  ║                                               ║
-  ║   Direct Connection - No Routing             ║
-  ║                                               ║
-  ╚════════════════════════════════════════════════╝
-EOF
-fi
-echo -e "${NC}"
-say ""
-
 case "$MODE" in
-    unlimited)
-        info "Enabling routing and automatic rotation..."
+    status)
+        cur="$(detect_mode)"
+        printf "mode=%s platform=%s\n" "$cur" "$PLATFORM"
+        exit 0
         ;;
-    account)
-        info "Disabling routing, using direct connection..."
+    unlimited|account) ;;
+    -h|--help)
+        echo "Usage: $0 <unlimited|account|status>"
+        exit 0
         ;;
     *)
-        die "Invalid mode: $MODE. Use 'unlimited' or 'account'"
+        die "Invalid mode: $MODE (use 'unlimited', 'account', or 'status')"
         ;;
 esac
 
-# ---------------------------------------------------------------- enable unlimited mode
 if [ "$MODE" = "unlimited" ]; then
-    # Check if WARP is installed
-    if ! command -v warp-cli >/dev/null 2>&1; then
-        say "  [1/4] Installing WARP..."
-        curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg >/dev/null 2>&1
-        echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1
-        sudo apt update -qq >/dev/null 2>&1
-        sudo apt install -y cloudflare-warp >/dev/null 2>&1
-        ok "WARP installed"
+    box "sethop  ·  switching to unlimited mode" "WARP + lane shim + automatic rotation"
+
+    step "1/4" "Checking Cloudflare WARP"
+    if command -v warp-cli >/dev/null 2>&1; then
+        ok "warp-cli found ($(command -v warp-cli))"
     else
-        ok "WARP already installed"
+        die "warp-cli not installed — run installers/install.sh first"
     fi
 
-    # Check if openhop source exists
-    OPENHOP_DIR="$HOME/.local/share/opencode-unlimited"
-    if [ ! -d "$OPENHOP_DIR" ]; then
-        say "  [2/4] Installing openhop..."
-        mkdir -p "$HOME/.local/share"
-        cd "$HOME/.local/share"
-        curl -fsSL https://openhop.cfd/download/openhop-source-e796fe9.zip -o openhop-source.zip >/dev/null 2>&1
-        unzip -q openhop-source.zip
-        rm openhop-source.zip
-        cd openhop-e796fe9
-        bash install.sh >/dev/null 2>&1
-        ok "openhop installed"
+    step "2/4" "Checking openhop installation"
+    if [ -d "$OPENHOP_DATA_DIR" ] || [ -d "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME" ] || [ -d "$OPENHOP_LEGACY_ARCHIVE_DIR/$OPENHOP_SRC_NAME" ]; then
+        ok "openhop installation found"
     else
-        ok "openhop already installed"
+        die "openhop not installed — run installers/install.sh first"
     fi
 
-    # Ensure sudoers is configured
-    SUDOERS_FILE="/etc/sudoers.d/opencode-unlimited"
-    if [ ! -f "$SUDOERS_FILE" ]; then
-        say "  [3/4] Configuring sudoers..."
-        echo "daemonizer ALL=(root) NOPASSWD: /usr/bin/systemctl stop opencode-unlimited-keeper, /usr/bin/systemctl start opencode-unlimited-keeper" | sudo tee "$SUDOERS_FILE" >/dev/null 2>&1
-        ok "Sudoers configured"
-    else
-        ok "Sudoers already configured"
+    step "3/4" "Restoring lane shim & permissions"
+    if [ "$PLATFORM" = "linux" ]; then
+        if [ ! -f /etc/sudoers.d/opencode-unlimited ]; then
+            configure_sudoers || true
+        else
+            ok "Sudoers already configured"
+        fi
     fi
 
-    # Restart services
-    if [ "$(uname)" = "Darwin" ]; then
-        say "  [4/4] Starting launchd agents..."
-        launchctl load ~/Library/LaunchAgents/opencode-unlimited.plist 2>/dev/null || true
-        ok "Launchd agents started"
-    else
-        say "  [4/4] Starting systemd services..."
-        sudo systemctl restart opencode-unlimited-keeper.service >/dev/null 2>&1
-        systemctl --user restart opencode-unlimited-guard.service >/dev/null 2>&1
-        ok "Systemd services started"
-    fi
-
-    say ""
-    ok "Switched to unlimited mode"
-    say "Close and reopen your terminal, then run: ${CYAN}opencode${NC}"
-
-# ---------------------------------------------------------------- enable account mode
-elif [ "$MODE" = "account" ]; then
-    # Stop services
-    if [ "$(uname)" = "Darwin" ]; then
-        say "  [1/3] Stopping launchd agents..."
-        launchctl unload ~/Library/LaunchAgents/opencode-unlimited.plist 2>/dev/null || true
-        ok "Launchd agents stopped"
-    else
-        say "  [1/3] Stopping systemd services..."
-        systemctl --user stop opencode-unlimited-guard.service 2>/dev/null || true
-        sudo systemctl stop opencode-unlimited-keeper.service 2>/dev/null || true
-        ok "Systemd services stopped"
-    fi
-
-    # Remove lane shim and restore original
-    say "  [2/3] Restoring original opencode binary..."
-    if [ -f "$HOME/.local/share/opencode-unlimited/opencode.bak" ]; then
-        cp "$HOME/.local/share/opencode-unlimited/opencode.bak" "$HOME/.local/bin/opencode"
-        chmod +x "$HOME/.local/bin/opencode"
-        ok "Original opencode restored"
-    elif [ -f "$HOME/.opencode/bin/opencode" ]; then
-        cp "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode"
-        chmod +x "$HOME/.local/bin/opencode"
-        ok "opencode symlink restored to original"
-    else
-        rm -f "$HOME/.local/bin/opencode"
-        ok "Lane shim removed"
-    fi
-
-    # Optionally disable WARP (leave it installed for quick switch back)
-    say "  [3/3] WARP remains installed for quick switch back"
-    say "      (disable with: sudo systemctl stop warp-svc.service)"
-
-    say ""
-    ok "Switched to account mode"
-    say "Run ${CYAN}opencode${NC} normally with your account"
-fi
-
-say ""
-say "=================================================="
-ok "Mode switch complete!"
-say "=================================================="
-say ""
-echo -e "${GREEN}"
-if [ "$MODE" = "unlimited" ]; then
-    cat <<'EOF'
-    ┌──────────────────────────────────────┐
-    │                                      │
-    │   🚀 Unlimited Mode Active           │
-    │                                      │
-    │   Auto-rotation enabled              │
-    │                                      │
-    └──────────────────────────────────────┘
+    if is_lane_shim "$OPENHOP_SHIM"; then
+        ok "Lane shim already active at $OPENHOP_SHIM"
+    elif [ -f "$OPENHOP_DATA_DIR/scripts/zen-lane.sh" ]; then
+        mkdir -p "$(dirname "$OPENHOP_SHIM")"
+        if [ -f "$OPENHOP_SHIM" ] && [ ! -f "$OPENHOP_DATA_DIR/opencode.bak" ]; then
+            cp -p "$OPENHOP_SHIM" "$OPENHOP_DATA_DIR/opencode.bak"
+            muted "Backed up existing opencode -> $OPENHOP_DATA_DIR/opencode.bak"
+        fi
+        real_target="$REAL_OPENCODE"
+        [ ! -e "$real_target" ] && [ -f "$OPENHOP_DATA_DIR/opencode.bak" ] && real_target="$OPENHOP_DATA_DIR/opencode.bak"
+        cat > "$OPENHOP_SHIM" <<EOF
+#!/usr/bin/env bash
+export OUC_REAL_BIN="$real_target"
+exec bash "$OPENHOP_DATA_DIR/scripts/zen-lane.sh" "\$@"
 EOF
+        chmod +x "$OPENHOP_SHIM"
+        ok "Lane shim restored at $OPENHOP_SHIM"
+    else
+        warn "zen-lane.sh not found in $OPENHOP_DATA_DIR/scripts — run install.sh if routing fails"
+    fi
+
+    step "4/4" "Starting background services"
+    if [ "$PLATFORM" = "macos" ]; then
+        if [ -f "$PLIST" ]; then
+            launchctl load "$PLIST" >/dev/null 2>&1 || true
+            ok "launchd agent loaded"
+        else
+            warn "launchd plist not found at $PLIST"
+        fi
+    else
+        if sudo systemctl restart opencode-unlimited-keeper.service; then
+            ok "keeper service active"
+        else
+            die "Failed to restart opencode-unlimited-keeper.service"
+        fi
+        if systemctl --user restart opencode-unlimited-guard.service; then
+            ok "guard service active"
+        else
+            die "Failed to restart opencode-unlimited-guard.service"
+        fi
+    fi
+
+    box "Unlimited mode active" "Run opencode normally — auto-rotation is enabled"
+
 else
-    cat <<'EOF'
-    ┌──────────────────────────────────────┐
-    │                                      │
-    │   🔒 Account Mode Active              │
-    │                                      │
-    │   Direct connection                  │
-    │                                      │
-    └──────────────────────────────────────┘
-EOF
+    box "sethop  ·  switching to account mode" "Direct connection — routing disabled"
+
+    step "1/3" "Stopping background services"
+    if [ "$PLATFORM" = "macos" ]; then
+        if [ -f "$PLIST" ]; then
+            launchctl unload "$PLIST" >/dev/null 2>&1 || true
+            ok "launchd agent unloaded"
+        else
+            muted "No launchd agent plist found"
+        fi
+    else
+        if systemctl --user stop opencode-unlimited-guard.service 2>/dev/null; then
+            ok "guard service stopped"
+        else
+            warn "guard service was not running or user bus unavailable"
+        fi
+        if sudo systemctl stop opencode-unlimited-keeper.service 2>/dev/null; then
+            ok "keeper service stopped"
+        else
+            warn "keeper service could not be stopped (check sudo permissions)"
+        fi
+    fi
+
+    step "2/3" "Restoring direct opencode"
+    if is_lane_shim "$OPENHOP_SHIM"; then
+        if [ -f "$OPENHOP_DATA_DIR/opencode.bak" ]; then
+            cp -f "$OPENHOP_DATA_DIR/opencode.bak" "$OPENHOP_SHIM"
+            chmod +x "$OPENHOP_SHIM"
+            ok "Restored original binary from backup"
+        elif [ -x "$REAL_OPENCODE" ]; then
+            ln -sf "$REAL_OPENCODE" "$OPENHOP_SHIM"
+            ok "Linked $OPENHOP_SHIM -> $REAL_OPENCODE"
+        else
+            rm -f "$OPENHOP_SHIM"
+            ok "Lane shim removed"
+        fi
+    else
+        ok "No lane shim present — existing opencode left untouched"
+    fi
+
+    step "3/3" "WARP status"
+    muted "WARP remains installed for quick switching back"
+    muted "Switch back anytime with: $0 unlimited"
+
+    box "Account mode active" "opencode now connects directly without routing"
 fi
-echo -e "${NC}"
-say ""
+
+printf "\n"

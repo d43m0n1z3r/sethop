@@ -1,18 +1,19 @@
 #!/bin/bash
-# openhop Dashboard Launcher
-# Starts the interactive CLI dashboard
+# sethop Dashboard Launcher (sethop-dash)
+# Prefers local repository dashboard.py when launched from a checkout,
+# otherwise uses the installed sethop-dash command.
 
-# Check if dashboard is installed system-wide
-if [ -f "$HOME/.local/bin/opencode-dashboard" ]; then
-    exec "$HOME/.local/bin/opencode-dashboard"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -f "$SCRIPT_DIR/dashboard.py" ]; then
+    exec python3 "$SCRIPT_DIR/dashboard.py" "$@"
+elif [ -f "$HOME/.local/bin/sethop-dash" ]; then
+    exec "$HOME/.local/bin/sethop-dash" "$@"
+elif [ -f "$HOME/.local/share/sethop/dashboard.py" ]; then
+    exec python3 "$HOME/.local/share/sethop/dashboard.py" "$@"
 elif [ -f "$HOME/.local/share/opencode-unlimited/dashboard.py" ]; then
-    python3 "$HOME/.local/share/opencode-unlimited/dashboard.py"
+    exec python3 "$HOME/.local/share/opencode-unlimited/dashboard.py" "$@"
 else
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [ -f "$SCRIPT_DIR/dashboard/dashboard.py" ]; then
-        python3 "$SCRIPT_DIR/dashboard/dashboard.py"
-    else
-        echo "Dashboard not found. Please run installers/install.sh first."
-        exit 1
-    fi
+    echo "sethop-dash not found. Please run installers/install.sh first." >&2
+    exit 1
 fi
