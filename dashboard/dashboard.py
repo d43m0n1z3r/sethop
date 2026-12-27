@@ -238,14 +238,18 @@ class Dashboard:
     def draw_header(self):
         """Draw sci-fi header"""
         pulse_char = '◉' if self.frame_count % 4 < 2 else '○'
+        time_str = datetime.now().strftime('%H:%M:%S')
+        date_str = datetime.now().strftime('%Y-%m-%d')
+        platform_str = glow(self.platform.upper(), 'cyan')
+        mode_str = glow(self.mode.upper(), 'green' if self.mode == 'unlimited' else 'yellow')
         
         header = f"""
 {color('╔' + '═' * 78 + '╗', 'cyan')}
 {color('║', 'cyan')} {glow('◈ OPENHOP DASHBOARD ◈', 'cyan')}{' ' * 58}{color('║', 'cyan')}
 {color('║', 'cyan')} {dim('─' * 78)}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('SYSTEM', 'magenta')} {dim('├')} Platform: {glow(self.platform.upper(), 'cyan'):{' ' * 58}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('STATUS', 'magenta')} {dim('├')} Mode: {glow(self.mode.upper(), 'green' if self.mode == 'unlimited' else 'yellow'):{' ' * 63}{color('║', 'cyan')}
-{color('║', 'cyan')} {color('CHRONO', 'magenta')} {dim('├')} Time: {color(datetime.now().strftime('%H:%M:%S'), 'cyan')}{color('│', 'cyan')} {color(datetime.now().strftime('%Y-%m-%d'), 'gray'):{' ' * 54}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('SYSTEM', 'magenta')} {dim('├')} Platform: {platform_str:{' ' * 58}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('STATUS', 'magenta')} {dim('├')} Mode: {mode_str:{' ' * 63}{color('║', 'cyan')}
+{color('║', 'cyan')} {color('CHRONO', 'magenta')} {dim('├')} Time: {color(time_str, 'cyan')}{color('│', 'cyan')} {color(date_str, 'gray'):{' ' * 54}{color('║', 'cyan')}
 {color('║', 'cyan')} {color('SIGNAL', 'magenta')} {dim('├')} {pulse_char} CONNECTED{' ' * 65}{color('║', 'cyan')}
 {color('╚' + '═' * 78 + '╝', 'cyan')}
 """
