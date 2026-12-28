@@ -26,7 +26,12 @@ from ..notify import Notifier, NotifyConfig
 from ..paths import Paths
 from ..probes import ServiceInfo, check_proxy_port, warp_cmd
 from ..report import build_report
-from ..util import run_cmd
+from ..util import (
+    is_sudo_incorrect_password,
+    is_sudo_password_required,
+    run_cmd,
+    run_cmd_stdin,
+)
 from . import theme
 from .agent import AgentClient, run_agent
 from .input import build_keymap, copy_to_clipboard, parse_sgr_mouse, reverse_keymap
@@ -35,6 +40,7 @@ from .views import (
     ActivityEntry,
     CommandOutput,
     PANEL_ORDER,
+    PasswordPromptState,
     QuickAction,
     RenderState,
     filter_log_lines,
@@ -211,6 +217,12 @@ class Dashboard:
         self.search_match_index = 0
         self.search_match_count = 0
         self.pending_confirm: Optional[Tuple[str, Callable[[], None]]] = None
+        # Masked password modal state (plaintext kept strictly in private _password_buf)
+        self._password_prompt: Optional[PasswordPromptState] = None
+        self._password_buf: str = ""
+        self._password_on_submit: Optional[Callable[[str], None]] = None
+        self._password_on_cancel: Optional[Callable[[], None]] = None
+        self._stdin_runner = run_cmd_stdin
         self.hit_boxes: List[Any] = []
         self._snapshot_mode = False
         self._last_size: Tuple[int, int] = (0, 0)
@@ -420,6 +432,17 @@ class Dashboard:
             status_level=self.status_level,
             status_until=self.status_until,
             pending_confirm_prompt=self.pending_confirm[0] if self.pending_confirm else None,
+            password_prompt=(
+                PasswordPromptState(
+                    title=self._password_prompt.title,
+                    reason=self._password_prompt.reason,
+                    masked_len=len(self._password_buf),
+                    error=self._password_prompt.error,
+                    attempts_left=self._password_prompt.attempts_left,
+                )
+                if self._password_prompt is not None
+                else None
+            ),
             snapshot_mode=self._snapshot_mode,
             read_only=self.collector.read_only,
             stats=dict(self.stats),
@@ -456,7 +479,173 @@ class Dashboard:
         return render_once(self._render_state(), width=term_w)
 
     # ------------------------------------------------------------------ actions
-    def _run_action_async(self, label: str, fn: Callable[[], None]) -> None:
+    # ------------------------------------------------- reusable password popup
+    def request_password(
+        self,
+        title: str,
+        reason: str,
+        on_submit: Callable[[str], None],
+        on_cancel: Optional[Callable[[], None]] = None,
+        error: str = "",
+        attempts_left: int = 3,
+    ) -> None:
+        """Open the centered masked password popup (never logs or stores plaintext)."""
+        with self.lock:
+            self._password_buf = ""
+            self._password_prompt = PasswordPromptState(
+                title=title,
+                reason=reason,
+                masked_len=0,
+                error=error,
+                attempts_left=max(1, attempts_left),
+            )
+            self._password_on_submit = on_submit
+            self._password_on_cancel = on_cancel
+
+    def _clear_password_prompt(self) -> None:
+        with self.lock:
+            self._password_buf = ""
+            self._password_prompt = None
+            self._password_on_submit = None
+            self._password_on_cancel = None
+
+    def _prompt_sudo_retry(
+        self,
+        reason: str,
+        retry_fn: Callable[[], None],
+        *,
+        title: str = "Sudo password required",
+        error: str = "",
+        attempts_left: int = 3,
+    ) -> None:
+        """Prompt for sudo password, validate via `sudo -S -p "" -v`, then invoke retry_fn."""
+
+        def _submit(password: str) -> None:
+            def _worker() -> None:
+                pw_local = password
+                retry_callback: Optional[Callable[[], None]] = None
+                try:
+                    rc, out, err, run_err = self._stdin_runner(
+                        ["sudo", "-S", "-p", "", "-v"],
+                        pw_local + "\n",
+                        timeout=15.0,
+                    )
+                finally:
+                    pw_local = ""  # drop reference immediately
+                if rc == 0 and not run_err:
+                    self.add_activity("ok", "Administrator authentication succeeded")
+                    retry_callback = retry_fn
+                elif is_sudo_incorrect_password(rc, out, err) and attempts_left > 1:
+                    self._prompt_sudo_retry(
+                        reason,
+                        retry_fn,
+                        title=title,
+                        error="Incorrect password — try again",
+                        attempts_left=attempts_left - 1,
+                    )
+                else:
+                    detail = run_err or (err.strip() or out.strip() or f"exit {rc}").splitlines()[0]
+                    self.add_activity("error", f"Sudo authentication failed ({detail})")
+                    self.set_status(f"Sudo failed: {detail[:60]}", "error", 6.0)
+                return retry_callback
+
+            self._run_action_async("Authenticating with sudo", _worker, on_after=True)
+
+        def _cancel() -> None:
+            self.set_status("Password prompt cancelled", "info", 2.5)
+
+        self.request_password(
+            title=title,
+            reason=reason,
+            on_submit=_submit,
+            on_cancel=_cancel,
+            error=error,
+            attempts_left=attempts_left,
+        )
+
+    def _run_sudo_cmd_with_popup(
+        self,
+        priv_argv: Sequence[str],
+        label: str,
+        on_done: Callable[[Optional[int], str, str, Optional[str]], None],
+        *,
+        timeout: float = 15.0,
+        allow_popup: bool = True,
+        attempts_left: int = 3,
+        error: str = "",
+        password: Optional[str] = None,
+    ) -> None:
+        """Run `sudo -n <priv_argv>`, opening the masked popup only if a password is required."""
+        if password is not None:
+            pw_local = password
+            try:
+                rc, out, err, run_err = self._stdin_runner(
+                    ["sudo", "-S", "-p", "", *priv_argv],
+                    pw_local + "\n",
+                    timeout=timeout,
+                )
+            finally:
+                pw_local = ""
+        else:
+            rc, out, err, run_err = self.collector.runner(["sudo", "-n", *priv_argv], timeout=timeout)
+
+        if password is None and allow_popup and is_sudo_password_required(rc, out, err, run_err):
+            reason = "sudo " + " ".join(priv_argv)
+
+            def _submit(pw: str) -> None:
+                def _retry_task() -> None:
+                    self._run_sudo_cmd_with_popup(
+                        priv_argv,
+                        label,
+                        on_done,
+                        timeout=timeout,
+                        allow_popup=True,
+                        attempts_left=attempts_left,
+                        password=pw,
+                    )
+
+                self._run_action_async(label, _retry_task)
+
+            self.request_password(
+                title="Sudo password required",
+                reason=reason,
+                on_submit=_submit,
+                on_cancel=lambda: self.set_status("Cancelled", "info", 2.0),
+                error=error,
+                attempts_left=attempts_left,
+            )
+            return
+
+        if is_sudo_incorrect_password(rc, out, err) and attempts_left > 1:
+            reason = "sudo " + " ".join(priv_argv)
+
+            def _submit_again(pw: str) -> None:
+                def _retry_task() -> None:
+                    self._run_sudo_cmd_with_popup(
+                        priv_argv,
+                        label,
+                        on_done,
+                        timeout=timeout,
+                        allow_popup=True,
+                        attempts_left=attempts_left - 1,
+                        password=pw,
+                    )
+
+                self._run_action_async(label, _retry_task)
+
+            self.request_password(
+                title="Sudo password required",
+                reason=reason,
+                on_submit=_submit_again,
+                on_cancel=lambda: self.set_status("Cancelled", "info", 2.0),
+                error="Incorrect password — try again",
+                attempts_left=attempts_left - 1,
+            )
+            return
+
+        on_done(rc, out, err, run_err)
+
+    def _run_action_async(self, label: str, fn: Callable[[], Any], on_after: bool = False) -> None:
         with self.lock:
             if self.busy_action:
                 self.set_status(f"Busy: {self.busy_action} is still running", "warn", 3.0)
@@ -466,8 +655,11 @@ class Dashboard:
 
         def worker() -> None:
             acquired = self._action_lock.acquire(blocking=True, timeout=5.0)
+            after_cb: Optional[Callable[[], None]] = None
             try:
-                fn()
+                res = fn()
+                if on_after and callable(res):
+                    after_cb = res
             except Exception as exc:
                 self.add_activity("error", f"{label} error: {exc}")
                 self.set_status(f"{label} failed: {exc}", "error", 6.0)
@@ -476,6 +668,8 @@ class Dashboard:
                     self._action_lock.release()
                 with self.lock:
                     self.busy_action = None
+            if after_cb is not None:
+                after_cb()
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -621,7 +815,7 @@ class Dashboard:
             return
         self.pending_confirm = (f"Switch mode from {self.mode} to {target}?", lambda: self._execute_toggle(target))
 
-    def _execute_toggle(self, target: str) -> None:
+    def _execute_toggle(self, target: str, allow_sudo_retry: bool = True) -> None:
         script = self.toggle_script
         if script is None:
             return
@@ -637,6 +831,12 @@ class Dashboard:
                 self.set_status(f"Mode switched to {target}", "ok", 5.0)
             else:
                 reason = run_err or f"exit code {rc}"
+                if self.platform == "linux" and allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
+                    self._prompt_sudo_retry(
+                        f"Switch mode to {target} (toggle.sh)",
+                        lambda: self._execute_toggle(target, allow_sudo_retry=False),
+                    )
+                    return
                 self.add_activity("error", f"Mode toggle failed ({reason})")
                 self.set_status(f"Toggle failed ({reason}) — press [o] for output", "error", 7.0)
                 with self.lock:
@@ -693,7 +893,7 @@ class Dashboard:
 
         self._run_action_async("Disconnecting WARP", task)
 
-    def action_fix_proxy(self) -> None:
+    def action_fix_proxy(self, allow_sudo_retry: bool = True) -> None:
         if not self.warp_cli or not self.warp_cli.exists():
             self.add_activity("error", "warp-cli not installed")
             self.set_status("warp-cli not installed", "error", 5.0)
@@ -703,6 +903,7 @@ class Dashboard:
             t0 = time.monotonic()
             logs: List[str] = []
             errors = 0
+            needs_pw = False
 
             if self.platform == "linux":
                 rc, out, err, run_err = self.collector.runner(
@@ -724,10 +925,20 @@ class Dashboard:
                 rc, out, err, run_err = warp_cmd(self.warp_cli, args, timeout=timeout, runner=self.collector.runner)
                 if rc == 0 and not run_err:
                     logs.append(f"{label}: ok")
+                elif self.platform == "linux" and allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
+                    needs_pw = True
+                    break
                 else:
                     errors += 1
                     detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
                     logs.append(f"{label}: failed ({detail})")
+
+            if needs_pw:
+                self._prompt_sudo_retry(
+                    f"Fix WARP proxy (:{self.proxy_port})",
+                    lambda: self.action_fix_proxy(allow_sudo_retry=False),
+                )
+                return
 
             listening = False
             deadline = time.monotonic() + 10.0
@@ -767,25 +978,36 @@ class Dashboard:
 
         self._run_action_async(f"Fixing WARP proxy (:{self.proxy_port})", task)
 
-    def action_start_services(self) -> None:
+    def action_start_services(self, allow_sudo_retry: bool = True) -> None:
         def task() -> None:
             t0 = time.monotonic()
             logs: List[str] = []
             errors = 0
+            needs_pw = False
             if self.platform == "linux":
-                for label, argv in (
-                    ("keeper", ["sudo", "-n", "systemctl", "start", "opencode-unlimited-keeper.service"]),
-                    ("guard", ["systemctl", "--user", "start", "opencode-unlimited-guard.service"]),
-                ):
-                    rc, out, err, run_err = self.collector.runner(argv, timeout=15.0)
-                    if rc == 0 and not run_err:
-                        logs.append(f"{label}: started")
+                rc, out, err, run_err = self.collector.runner(
+                    ["sudo", "-n", "systemctl", "start", "opencode-unlimited-keeper.service"],
+                    timeout=15.0,
+                )
+                if rc == 0 and not run_err:
+                    logs.append("keeper: started")
+                elif allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
+                    needs_pw = True
+                else:
+                    errors += 1
+                    detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                    logs.append(f"keeper: failed ({detail})")
+                if not needs_pw:
+                    rc_g, out_g, err_g, run_err_g = self.collector.runner(
+                        ["systemctl", "--user", "start", "opencode-unlimited-guard.service"],
+                        timeout=15.0,
+                    )
+                    if rc_g == 0 and not run_err_g:
+                        logs.append("guard: started")
                     else:
                         errors += 1
-                        detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
-                        if "password is required" in detail.lower():
-                            detail = "sudo password required (configure /etc/sudoers.d/opencode-unlimited)"
-                        logs.append(f"{label}: failed ({detail})")
+                        detail_g = (err_g.strip() or out_g.strip() or run_err_g or f"exit {rc_g}").splitlines()[0]
+                        logs.append(f"guard: failed ({detail_g})")
             elif self.platform == "macos":
                 ok_ld, msg = launchd_load(self.paths, runner=self.collector.runner)
                 logs.append(msg)
@@ -798,6 +1020,12 @@ class Dashboard:
                 except OSError as exc:
                     errors += 1
                     logs.append(str(exc))
+            if needs_pw:
+                self._prompt_sudo_retry(
+                    "sudo systemctl start opencode-unlimited-keeper.service",
+                    lambda: self.action_start_services(allow_sudo_retry=False),
+                )
+                return
             self._record_command("Start services", "start openhop services", 0 if errors == 0 else 1, "\n".join(logs), "", None, time.monotonic() - t0)
             self.add_activity("ok" if errors == 0 else "error", logs[0] if logs else "Services started")
             self.set_status("Services started" if errors == 0 else "Service start failed — press [o] for details", "ok" if errors == 0 else "error", 5.0)
@@ -808,25 +1036,35 @@ class Dashboard:
     def action_stop_services(self) -> None:
         self.pending_confirm = ("Stop openhop background services?", self._execute_stop_services)
 
-    def _execute_stop_services(self) -> None:
+    def _execute_stop_services(self, allow_sudo_retry: bool = True) -> None:
         def task() -> None:
             t0 = time.monotonic()
             logs: List[str] = []
             errors = 0
+            needs_pw = False
             if self.platform == "linux":
-                for label, argv in (
-                    ("guard", ["systemctl", "--user", "stop", "opencode-unlimited-guard.service"]),
-                    ("keeper", ["sudo", "-n", "systemctl", "stop", "opencode-unlimited-keeper.service"]),
-                ):
-                    rc, out, err, run_err = self.collector.runner(argv, timeout=15.0)
-                    if rc == 0 and not run_err:
-                        logs.append(f"{label}: stopped")
-                    else:
-                        errors += 1
-                        detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
-                        if "password is required" in detail.lower():
-                            detail = "sudo password required (configure /etc/sudoers.d/opencode-unlimited)"
-                        logs.append(f"{label}: failed ({detail})")
+                rc_g, out_g, err_g, run_err_g = self.collector.runner(
+                    ["systemctl", "--user", "stop", "opencode-unlimited-guard.service"],
+                    timeout=15.0,
+                )
+                if rc_g == 0 and not run_err_g:
+                    logs.append("guard: stopped")
+                else:
+                    errors += 1
+                    detail_g = (err_g.strip() or out_g.strip() or run_err_g or f"exit {rc_g}").splitlines()[0]
+                    logs.append(f"guard: failed ({detail_g})")
+                rc, out, err, run_err = self.collector.runner(
+                    ["sudo", "-n", "systemctl", "stop", "opencode-unlimited-keeper.service"],
+                    timeout=15.0,
+                )
+                if rc == 0 and not run_err:
+                    logs.append("keeper: stopped")
+                elif allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
+                    needs_pw = True
+                else:
+                    errors += 1
+                    detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                    logs.append(f"keeper: failed ({detail})")
             elif self.platform == "macos":
                 ok_ld, msg = launchd_unload(self.paths, runner=self.collector.runner)
                 logs.append(msg)
@@ -839,6 +1077,12 @@ class Dashboard:
                     logs.append(run_err or err.strip() or f"exit {rc}")
                 else:
                     logs.append("openhop.exe stopped")
+            if needs_pw:
+                self._prompt_sudo_retry(
+                    "sudo systemctl stop opencode-unlimited-keeper.service",
+                    lambda: self._execute_stop_services(allow_sudo_retry=False),
+                )
+                return
             self._record_command("Stop services", "stop openhop services", 0 if errors == 0 else 1, "\n".join(logs), "", None, time.monotonic() - t0)
             self.add_activity("ok" if errors == 0 else "error", logs[0] if logs else "Services stopped")
             self.set_status("Services stopped" if errors == 0 else "Service stop failed — press [o] for details", "ok" if errors == 0 else "error", 5.0)
@@ -867,7 +1111,7 @@ class Dashboard:
         self._needs_full_clear = True
         self._run_diagnostics_async()
 
-    def _run_diagnostics_async(self) -> None:
+    def _run_diagnostics_async(self, allow_sudo_retry: bool = True) -> None:
         def task() -> None:
             data = run_diagnostics(
                 self.paths,
@@ -880,6 +1124,21 @@ class Dashboard:
             )
             with self.lock:
                 self.diagnostics_data = data
+            # If firewall check needs sudo password, offer the reusable modal popup.
+            if allow_sudo_retry and self.platform == "linux":
+                for check in data.get("checks", []):
+                    if isinstance(check, dict) and check.get("name") == "firewall":
+                        cdata = check.get("data") if isinstance(check.get("data"), dict) else {}
+                        if any(
+                            isinstance(v, dict) and v.get("state") == "permission_denied"
+                            for v in cdata.values()
+                        ):
+                            self._prompt_sudo_retry(
+                                "sudo iptables/ip6tables -nL OUC_LEAKGUARD",
+                                lambda: self._run_diagnostics_async(allow_sudo_retry=False),
+                                title="Sudo password for firewall check",
+                            )
+                            return
             overall = str(data.get("overall", "unknown"))
             level = "ok" if overall == "ok" else ("warn" if overall == "warn" else "error")
             self.add_activity(level, f"Diagnostics finished: {overall}")
@@ -973,6 +1232,26 @@ class Dashboard:
         name = getattr(key, "name", None)
         ch = str(key)
         low = ch.lower() if not name else ""
+
+        # Masked password modal intercepts ALL keys (never leaks chars to hotkeys).
+        if self._password_prompt is not None:
+            if name == "KEY_ESCAPE":
+                on_cancel = self._password_on_cancel
+                self._clear_password_prompt()
+                if on_cancel is not None:
+                    on_cancel()
+            elif name == "KEY_ENTER" or ch in ("\r", "\n"):
+                pw = self._password_buf
+                on_submit = self._password_on_submit
+                self._clear_password_prompt()
+                if on_submit is not None:
+                    on_submit(pw)
+                del pw
+            elif name == "KEY_BACKSPACE" or ch in ("\x7f", "\b"):
+                self._password_buf = self._password_buf[:-1]
+            elif ch and len(ch) == 1 and ord(ch) >= 32:
+                self._password_buf += ch
+            return
 
         if self.pending_confirm is not None:
             _, callback = self.pending_confirm
@@ -1126,6 +1405,8 @@ class Dashboard:
         return parse_sgr_mouse("".join(buf))
 
     def handle_mouse(self, ev: MouseEvent) -> None:
+        if self._password_prompt is not None:
+            return
         if not ev.pressed:
             return
         if ev.button == 64:

@@ -248,6 +248,99 @@ class DashboardRenderTests(unittest.TestCase):
                 dash.close()
                 col.close()
 
+    def test_password_popup_masks_input_intercepts_keys_and_retries_sudo(self) -> None:
+        import time
+        from sethop.dashboard.app import Dashboard
+        from sethop.dashboard.views import PasswordPromptState
+
+        # Pure modal render preserves exact width and never shows plaintext.
+        s = _fake_state()
+        s.password_prompt = PasswordPromptState(
+            title="Sudo password required",
+            reason="sudo systemctl start opencode-unlimited-keeper.service",
+            masked_len=6,
+            error="Incorrect password — try again",
+            attempts_left=2,
+        )
+        lines = render_frame(s, 84, 24)
+        for ln in lines:
+            self.assertEqual(visible_len(ln), 84, repr(strip_ansi(ln)))
+        joined = "\n".join(strip_ansi(ln) for ln in lines)
+        self.assertIn("Sudo password required", joined)
+        self.assertIn("••••••", joined)
+        self.assertIn("Incorrect password", joined)
+        self.assertIn("2 left", joined)
+
+        # Controller: key interception, wrong password retry, success retry, cancel wipe.
+        with tempfile.TemporaryDirectory() as td:
+            paths = make_paths(Path(td), platform="linux")
+            authed = {"ok": False}
+            stdin_calls = []
+
+            def fake_runner(argv, timeout=15.0, env=None):
+                if argv[:2] == ["sudo", "-n"] and not authed["ok"]:
+                    return 1, "", "sudo: a password is required\n", None
+                return 0, "", "", None
+
+            def fake_stdin_runner(argv, stdin_text, timeout=15.0, env=None):
+                stdin_calls.append((list(argv), stdin_text))
+                if stdin_text == "wrong\n":
+                    return 1, "", "Sorry, try again.\n", None
+                authed["ok"] = True
+                return 0, "", "", None
+
+            cfg = load_config(paths=paths, env={"PATH": ""})
+            col = Collector(paths=paths, config=cfg, env={"PATH": ""}, runner=fake_runner, acquire_lock=True)
+            dash = Dashboard(collector=col)
+            dash._stdin_runner = fake_stdin_runner
+            try:
+                dash.action_start_services()
+                deadline = time.monotonic() + 3.0
+                while dash.busy_action and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertIsNotNone(dash._password_prompt)
+
+                # Typing 'q' or 'h' while modal is open must NOT quit or run hotkeys.
+                for ch in "wrong":
+                    dash.handle_key(ch)
+                self.assertTrue(dash.running)
+                self.assertEqual(dash._password_buf, "wrong")
+                rendered = "\n".join(strip_ansi(ln) for ln in dash.render_frame(84, 24))
+                self.assertNotIn("wrong", rendered)
+                self.assertIn("•••••", rendered)
+
+                # Submit wrong password -> re-opens popup with error & decremented attempts.
+                dash.handle_key("\n")
+                deadline = time.monotonic() + 3.0
+                while dash.busy_action and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertIsNotNone(dash._password_prompt)
+                self.assertIn("Incorrect password", dash._password_prompt.error)
+                self.assertEqual(dash._password_prompt.attempts_left, 2)
+                self.assertEqual(dash._password_buf, "")
+
+                # Submit correct password -> validates sudo & retries start_services to success.
+                for ch in "rightpw":
+                    dash.handle_key(ch)
+                dash.handle_key("\n")
+                deadline = time.monotonic() + 3.0
+                while (dash.busy_action or not authed["ok"]) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                deadline = time.monotonic() + 3.0
+                while dash.busy_action and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(authed["ok"])
+                self.assertIsNone(dash._password_prompt)
+                self.assertEqual(dash._password_buf, "")
+                self.assertEqual(stdin_calls[0][0], ["sudo", "-S", "-p", "", "-v"])
+                # Never leak password into activity log or command output.
+                all_activity = " ".join(e.message for e in dash.activity)
+                self.assertNotIn("rightpw", all_activity)
+                self.assertNotIn("wrong", all_activity)
+            finally:
+                dash.close()
+                col.close()
+
     def test_keymap_collision_clipboard_and_mouse(self) -> None:
         km, warns = build_keymap({"hop": "d", "doctor": "d"})
         self.assertTrue(any("collides" in w for w in warns))

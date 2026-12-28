@@ -59,6 +59,17 @@ class CommandOutput:
 
 
 @dataclass
+class PasswordPromptState:
+    """View-only state for the masked sudo password modal (never stores plaintext)."""
+
+    title: str
+    reason: str
+    masked_len: int = 0
+    error: str = ""
+    attempts_left: int = 3
+
+
+@dataclass
 class RenderState:
     platform: str = "linux"
     mode: str = "unknown"
@@ -108,6 +119,7 @@ class RenderState:
     status_level: str = "info"
     status_until: float = 0.0
     pending_confirm_prompt: Optional[str] = None
+    password_prompt: Optional[PasswordPromptState] = None
     snapshot_mode: bool = False
     read_only: bool = False
     stats: Dict[str, Any] = field(default_factory=dict)
@@ -701,14 +713,73 @@ def render_help_view(s: RenderState, width: int, height: int) -> List[str]:
     return lines
 
 
+def overlay_password_popup(
+    base_lines: List[str],
+    prompt: PasswordPromptState,
+    width: int,
+    height: int,
+) -> List[str]:
+    """Overlay a centered, masked sudo password modal on top of base_lines."""
+    st = theme.style
+    modal_w = max(36, min(60, width - 4))
+    inner_w = modal_w - 4
+
+    field_inner = max(12, inner_w - 4)
+    dots = "•" * prompt.masked_len
+    if len(dots) > field_inner - 1:
+        dots = dots[-(field_inner - 1) :]
+    input_content = st(dots, "fg_bright", "bold") + st("▌", "accent")
+    input_line = st("[", "border_focus") + " " + pad_ansi(input_content, field_inner) + " " + st("]", "border_focus")
+
+    body: List[str] = [
+        st(truncate_ansi(prompt.reason, inner_w), "fg_sec"),
+        "",
+        input_line,
+    ]
+    if prompt.error:
+        body.append(st(truncate_ansi(prompt.error, inner_w), "err"))
+    else:
+        body.append(st("Input is hidden and never saved", "fg_muted"))
+    body.append(st("[Enter] submit · [Esc] cancel", "fg_muted"))
+
+    modal = make_box(
+        prompt.title or "Password required",
+        body,
+        modal_w,
+        right_meta=st(f"{prompt.attempts_left} left", "fg_muted") if prompt.attempts_left < 3 else "",
+        focused=True,
+    )
+
+    out = list(base_lines)
+    while len(out) < height:
+        out.append(" " * width)
+
+    top_row = max(1, (height - len(modal)) // 2)
+    left_col = max(0, (width - modal_w) // 2)
+    right_w = max(0, width - left_col - modal_w)
+
+    for idx, m_line in enumerate(modal):
+        row = top_row + idx
+        if row >= len(out):
+            break
+        plain = strip_ansi(out[row])
+        left_pad = plain[:left_col].ljust(left_col)
+        right_pad = plain[left_col + modal_w : width].ljust(right_w) if right_w > 0 else ""
+        # Dim background around modal safely using plain text so ANSI escapes never tear.
+        out[row] = st(left_pad, "fg_muted") + m_line + st(right_pad, "fg_muted")
+    return out
+
+
 __all__ = [
     "ActivityEntry",
     "CommandOutput",
     "PANEL_ORDER",
+    "PasswordPromptState",
     "QUOTA_PATTERNS",
     "QuickAction",
     "RenderState",
     "filter_log_lines",
+    "overlay_password_popup",
     "render_action_bar",
     "render_activity_panel",
     "render_analytics_view",

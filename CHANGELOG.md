@@ -2,6 +2,13 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.6.3] - 2026-12-29
+
+### Added
+- Reusable centered masked password popup modal (`PasswordPromptState` + `overlay_password_popup`) in `sethop/dashboard/` with hidden `•` input, key interception, retry counter, and immediate in-memory wipe.
+- `run_cmd_stdin()`, `is_sudo_password_required()`, and `is_sudo_incorrect_password()` helpers in `sethop/util.py`.
+- Wired the sudo password popup across starting/stopping services (`keeper`), mode toggling (`toggle.sh`), `fix_proxy`, and deep diagnostics firewall checks (`sudo -n` always tried first).
+
 ## [1.6.2] - 2026-12-29
 
 ### Fixed

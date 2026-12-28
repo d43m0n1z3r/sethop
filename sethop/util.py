@@ -161,6 +161,77 @@ def is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+def run_cmd_stdin(
+    argv: Sequence[str],
+    stdin_text: str,
+    timeout: float = 30.0,
+    env: Optional[Mapping[str, str]] = None,
+    cwd: Optional[str] = None,
+) -> CommandResult:
+    """Run a command supplying stdin_text (e.g. for `sudo -S -p ""`)."""
+    try:
+        proc = subprocess.run(
+            list(argv),
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=dict(env) if env is not None else None,
+            cwd=cwd,
+            errors="replace",
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or "", None
+    except FileNotFoundError:
+        return None, "", "", f"command not found: {argv[0]}"
+    except subprocess.TimeoutExpired:
+        return None, "", "", f"timed out after {int(timeout)}s"
+    except PermissionError as exc:
+        return None, "", "", f"permission denied: {exc}"
+    except OSError as exc:
+        return None, "", "", str(exc)
+
+
+def is_sudo_password_required(
+    rc: Optional[int],
+    out: str = "",
+    err: str = "",
+    run_err: Optional[str] = None,
+) -> bool:
+    """Return True if a command failed because sudo requires a password."""
+    if rc == 0 and run_err is None:
+        return False
+    combined = f"{out}\n{err}\n{run_err or ''}".lower()
+    return any(
+        tok in combined
+        for tok in (
+            "a password is required",
+            "password is required",
+            "no tty present and no askpass",
+            "terminal is required to read the password",
+        )
+    )
+
+
+def is_sudo_incorrect_password(
+    rc: Optional[int],
+    out: str = "",
+    err: str = "",
+) -> bool:
+    """Return True if sudo rejected the supplied password."""
+    if rc == 0:
+        return False
+    combined = f"{out}\n{err}".lower()
+    return any(
+        tok in combined
+        for tok in (
+            "sorry, try again",
+            "incorrect password",
+            "authentication failure",
+        )
+    )
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def make_priv_runner(
     env: Optional[Mapping[str, str]] = None,
     direct_runner=run_cmd,
@@ -285,9 +356,12 @@ __all__: List[str] = [
     "ok",
     "parse_version",
     "is_root",
+    "is_sudo_incorrect_password",
+    "is_sudo_password_required",
     "make_priv_runner",
     "run_cmd",
     "run_cmd_attached",
+    "run_cmd_stdin",
     "run_tty",
     "say",
     "sha256_bytes",

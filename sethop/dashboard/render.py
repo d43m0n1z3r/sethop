@@ -6,6 +6,7 @@ from typing import List
 
 from .views import (
     RenderState,
+    overlay_password_popup,
     render_analytics_view,
     render_diagnostics_view,
     render_header,
@@ -25,16 +26,20 @@ def render_frame(state: RenderState, width: int, height: int) -> List[str]:
     height = max(16, height)
     state.hit_boxes = []
     if state.view == "output":
-        return render_output_view(state, width, height)
-    if state.view == "logs":
-        return render_logs_view(state, width, height)
-    if state.view == "analytics":
-        return render_analytics_view(state, width, height)
-    if state.view == "diagnostics":
-        return render_diagnostics_view(state, width, height)
-    if state.view == "help":
-        return render_help_view(state, width, height)
-    return render_main_view(state, width, height)
+        lines = render_output_view(state, width, height)
+    elif state.view == "logs":
+        lines = render_logs_view(state, width, height)
+    elif state.view == "analytics":
+        lines = render_analytics_view(state, width, height)
+    elif state.view == "diagnostics":
+        lines = render_diagnostics_view(state, width, height)
+    elif state.view == "help":
+        lines = render_help_view(state, width, height)
+    else:
+        lines = render_main_view(state, width, height)
+    if state.password_prompt is not None:
+        lines = overlay_password_popup(lines, state.password_prompt, width, height)
+    return lines
 
 
 def render_once(state: RenderState, width: int = 96) -> str:
