@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import OPENHOP_VERSION, __version__
+from .config import load_config
 from .core import (
     default_user,
     detect_mode,
@@ -21,6 +22,9 @@ from .core import (
     restore_opencode,
     sudoers_contents,
 )
+from .diagnostics import apply_endpoint_interactive, run_diagnostics
+from .history import HistoryStore, compute_stats, load_state
+from .report import build_report
 from .install import install_files, update, verify_install
 from .integrity import IntegrityError, verify_file
 from .manifest import (
@@ -631,6 +635,222 @@ def cmd_sudoers(
 
 
 # ---------------------------------------------------------------------------
+# config / history / stats
+# ---------------------------------------------------------------------------
+
+
+def cmd_config(
+    paths: Paths,
+    action: str,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+    effective: bool = False,
+    as_json: bool = False,
+    redact: bool = True,
+) -> int:
+    result = load_config(paths=paths, config_path=config_path, profile=profile)
+    if action == "validate":
+        payload = {
+            "ok": result.ok,
+            "path": str(result.source_path),
+            "exists": result.source_exists,
+            "profile": result.profile,
+            "errors": result.errors,
+            "warnings": result.warnings,
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            if result.source_exists:
+                info(f"config: {result.source_path}")
+            else:
+                muted(f"no config file at {result.source_path} (using defaults)")
+            if result.profile:
+                info(f"profile: {result.profile}")
+            for w in result.warnings:
+                warn(w)
+            for e in result.errors:
+                bad(e)
+            if result.ok:
+                ok("Configuration is valid")
+        return 0 if result.ok else 1
+
+    # action == "show"
+    data = result.effective(redact=redact) if (effective or redact) else result.data
+    if as_json or True:
+        # JSON output is canonical and unambiguous for effective config
+        output = {
+            "path": str(result.source_path),
+            "exists": result.source_exists,
+            "profile": result.profile,
+            "warnings": result.warnings,
+            "errors": result.errors,
+            "config": data,
+        }
+        print(json.dumps(output if as_json else data, indent=2, sort_keys=True))
+    return 0 if result.ok else 1
+
+
+def _history_store(paths: Paths, config_path: Optional[Path], profile: Optional[str]) -> Tuple[HistoryStore, Any]:
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile)
+    store = HistoryStore(
+        path=paths.history_file,
+        enabled=bool(cfg.get("history", "enabled", True)),
+        max_bytes=int(cfg.get("history", "max_bytes", 10 * 1024 * 1024)),
+        max_files=int(cfg.get("history", "max_files", 5)),
+        retention_days=int(cfg.get("history", "retention_days", 30)),
+        writable=False,
+    )
+    return store, cfg
+
+
+def cmd_history(
+    paths: Paths,
+    limit: int = 50,
+    event_type: Optional[str] = None,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    store, _ = _history_store(paths, config_path, profile)
+    events = store.read_events(event_type=event_type, limit=limit)
+    if as_json:
+        print(json.dumps({"path": str(paths.history_file), "events": events}, indent=2, sort_keys=True))
+        return 0
+    if not events:
+        muted(f"no history events found in {paths.history_file}")
+        return 0
+    for ev in events:
+        ts = ev.get("ts", "")
+        etype = ev.get("type", "event")
+        data = ev.get("data", {})
+        print(f"  {ts}  {etype:<18}  {json.dumps(data, sort_keys=True)}")
+    return 0
+
+
+def cmd_stats(
+    paths: Paths,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    store, cfg = _history_store(paths, config_path, profile)
+    events = store.read_events()
+    reset_utc = str(cfg.get("quota", "reset_time_utc", "01:05"))
+    stats = compute_stats(events, reset_time_utc=reset_utc)
+    state, _ = load_state(paths)
+    stats["rotation_count"] = int(state.get("rotation_count", 0) or 0)
+    stats["last_hop_ts"] = state.get("last_hop_ts")
+    if as_json:
+        print(json.dumps(stats, indent=2, sort_keys=True))
+        return 0
+    heading("sethop stats", f"history: {paths.history_file}")
+    hops = stats["hops"]
+    qh = stats["quota_hits"]
+    bb = stats["burnt_blocks"]
+    rc = stats["reset_countdown"]
+    info(
+        f"hops: {hops['total']} (ok {hops['succeeded']}, failed {hops['failed']}, "
+        f"rate {hops['success_rate_pct'] if hops['success_rate_pct'] is not None else '—'}%)"
+    )
+    if hops["duration_median_s"] is not None:
+        info(f"hop duration: median {hops['duration_median_s']:.1f}s · p95 {hops['duration_p95_s']:.1f}s")
+    info(f"quota hits: {qh['total']} total · {qh['last_24h']} last 24h ({qh['trend']})")
+    if qh["sparkline_24h"]:
+        info(f"quota 24h: {qh['sparkline_24h']}")
+    info(f"burnt blocks: {bb['current']} current · peak {bb['peak']} · delta 24h {bb['delta_24h']:+d}")
+    info(f"next reset ({reset_utc} UTC): {rc['formatted']} ({rc['next_reset_utc']})")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# diagnostics / report
+# ---------------------------------------------------------------------------
+
+
+def cmd_diagnostics(
+    paths: Paths,
+    as_json: bool = False,
+    skip_endpoints: bool = False,
+    apply_endpoint: Optional[str] = None,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    env_map = dict(os.environ if env is None else env)
+    if apply_endpoint is not None:
+        if not sys.stdin.isatty():
+            bad("--apply-endpoint requires an interactive foreground terminal")
+            return 1
+        applied, msg = apply_endpoint_interactive(apply_endpoint, env=env_map)
+        if applied:
+            ok(msg)
+            return 0
+        bad(msg)
+        return 1
+
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile, env=env_map)
+    data = run_diagnostics(
+        paths,
+        proxy_host=str(cfg.get("collector", "proxy_host", "127.0.0.1")),
+        proxy_port=int(cfg.get("collector", "proxy_port", 40000)),
+        timeout=float(cfg.get("diagnostics", "timeout", 10.0)),
+        endpoint_samples=int(cfg.get("diagnostics", "endpoint_samples", 3)),
+        include_endpoints=not skip_endpoints,
+        env=env_map,
+    )
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        heading(f"sethop diagnostics · {data['overall']}", f"platform: {data['platform']}")
+        for check in data["checks"]:
+            st = check["status"]
+            lat = f" ({check['latency_ms']}ms)" if check.get("latency_ms") is not None else ""
+            line = f"{check['name']}: {check['detail']}{lat}"
+            if st == "ok":
+                ok(line)
+            elif st == "warn":
+                warn(line)
+            elif st == "fail":
+                bad(line)
+            else:
+                muted(line)
+            if check.get("hint"):
+                muted(f"  hint: {check['hint']}")
+    return 0 if data["overall"] != "fail" else 1
+
+
+def cmd_report(
+    paths: Paths,
+    output: Optional[Path] = None,
+    no_logs: bool = False,
+    redact_ips: Optional[str] = None,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    env_map = dict(os.environ if env is None else env)
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile, env=env_map)
+    result = build_report(
+        paths,
+        output_path=output,
+        config=cfg,
+        include_logs=not no_logs,
+        redact_ips=redact_ips,
+        env=env_map,
+    )
+    if as_json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        ok(f"Report written -> {result['path']} ({result['format']}, {len(result['files'])} files)")
+        info("Privacy summary (never uploaded automatically):")
+        for item in result["privacy"]["redacted_fields"]:
+            muted(f"  redacted: {item}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Argument parser
 # ---------------------------------------------------------------------------
 
@@ -703,11 +923,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_vf.add_argument("--sha256", default=None)
 
     p_dm = sub.add_parser("detect-mode", help="print the detected mode")
+
+    p_cfg = sub.add_parser("config", help="inspect or validate configuration")
+    p_cfg.add_argument("action", choices=["show", "validate"])
+    p_cfg.add_argument("--effective", action="store_true", help="show merged effective config")
+    p_cfg.add_argument("--config", type=Path, default=None, help="config file path override")
+    p_cfg.add_argument("--profile", default=None, help="named profile to merge")
+    p_cfg.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p_hist = sub.add_parser("history", help="show recorded history events")
+    p_hist.add_argument("--limit", type=int, default=50, help="maximum events to show")
+    p_hist.add_argument("--type", dest="event_type", default=None, help="filter by event type")
+    p_hist.add_argument("--config", type=Path, default=None)
+    p_hist.add_argument("--profile", default=None)
+    p_hist.add_argument("--json", action="store_true")
+
+    p_stats = sub.add_parser("stats", help="show hop, quota-hit, and burnt-block analytics")
+    p_stats.add_argument("--config", type=Path, default=None)
+    p_stats.add_argument("--profile", default=None)
+    p_stats.add_argument("--json", action="store_true")
+
+    p_diag = sub.add_parser("diagnostics", help="run read-only firewall, leak, TLS, and endpoint checks")
+    p_diag.add_argument("--skip-endpoints", action="store_true", help="skip WARP endpoint latency benchmark")
+    p_diag.add_argument(
+        "--apply-endpoint",
+        default=None,
+        metavar="IP:PORT",
+        help="foreground interactive sudo command to set a WARP endpoint",
+    )
+    p_diag.add_argument("--config", type=Path, default=None)
+    p_diag.add_argument("--profile", default=None)
+    p_diag.add_argument("--json", action="store_true")
+
+    p_rep = sub.add_parser("report", help="export a redacted diagnostics bundle (.zip or .tar.gz)")
+    p_rep.add_argument("--output", "-o", type=Path, default=None, help="output archive path")
+    p_rep.add_argument("--no-logs", action="store_true", help="exclude redacted log tails")
+    p_rep.add_argument("--redact-ips", choices=["none", "partial", "full"], default=None)
+    p_rep.add_argument("--config", type=Path, default=None)
+    p_rep.add_argument("--profile", default=None)
+    p_rep.add_argument("--json", action="store_true")
     return parser
 
 
 def _paths_from_args(args) -> Paths:
-    return Paths.resolve()
+    return Paths.resolve(config_path=getattr(args, "config", None))
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -771,6 +1030,50 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         mode, detail = detect_mode(_paths_from_args(args))
         print(f"mode={mode} detail={detail}")
         return 0
+    if args.command == "config":
+        return cmd_config(
+            _paths_from_args(args),
+            action=args.action,
+            config_path=args.config,
+            profile=args.profile,
+            effective=args.effective,
+            as_json=args.json,
+        )
+    if args.command == "history":
+        return cmd_history(
+            _paths_from_args(args),
+            limit=args.limit,
+            event_type=args.event_type,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "stats":
+        return cmd_stats(
+            _paths_from_args(args),
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "diagnostics":
+        return cmd_diagnostics(
+            _paths_from_args(args),
+            as_json=args.json,
+            skip_endpoints=args.skip_endpoints,
+            apply_endpoint=args.apply_endpoint,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "report":
+        return cmd_report(
+            _paths_from_args(args),
+            output=args.output,
+            no_logs=args.no_logs,
+            redact_ips=args.redact_ips,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
     parser.error(f"unknown command: {args.command}")
     return 2
 

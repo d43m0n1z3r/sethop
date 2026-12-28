@@ -1,0 +1,24 @@
+# Maintainer: d43m0n1z3r
+pkgname=sethop
+pkgver=1.6.0
+pkgrel=1
+pkgdesc="Cross-platform installer, mode switcher, and terminal dashboard for openhop"
+arch=('any')
+url="https://github.com/d43m0n1z3r/sethop"
+license=('MIT')
+depends=('python>=3.9')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+optdepends=('python-blessed: interactive terminal dashboard UI')
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/d43m0n1z3r/sethop/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
+sha256sums=('REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS')
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  python -m installer --destdir="${pkgdir}" dist/*.whl
+  install -Dm644 docs/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -78,7 +78,7 @@ $shareDir = "$env:LOCALAPPDATA\sethop"
 $openhopExe = "$shareDir\openhop.exe"
 $repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
 $openhopUrl = "https://openhop.cfd/download/openhop.exe"
-$SethopReleaseJsonSha256 = "1e5e1a4b0b2192747f21ab8bf471a994fa370b784dc0dfec6bad24f2c860aa71"
+$SethopReleaseJsonSha256 = "910ff615ad6b6663cb16ad8b4d0a465c1ebbdf25eb2223dd812c7e53730d1a1e"
 
 $skipRouting = $Account -or $NoWarp
 $modeLabel = if ($Account) { "account" } elseif ($NoWarp) { "no-warp" } else { "unlimited" }
@@ -96,14 +96,26 @@ function Assert-Sha256([string]$Path, [string]$Expected, [string]$Label) {
     }
 }
 
+function Test-WindowsStorePythonStub([string]$Path) {
+    if (-not $Path) { return $false }
+    $norm = $Path.Replace("/", "\").ToLowerInvariant()
+    return ($norm -like "*\microsoft\windowsapps\*") -or ($norm -like "*\windowsapps\python*.exe")
+}
+
 function Find-Python3 {
     $candidates = @()
-    foreach ($name in @("python", "python3")) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd) { $candidates += @{ Exe = $cmd.Source; Prefix = @() } }
-    }
     $py = Get-Command "py" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($py) { $candidates += @{ Exe = $py.Source; Prefix = @("-3") } }
+    if ($py -and -not (Test-WindowsStorePythonStub $py.Source)) {
+        $candidates += @{ Exe = $py.Source; Prefix = @("-3") }
+    }
+    foreach ($name in @("python", "python3")) {
+        $cmds = Get-Command $name -All -ErrorAction SilentlyContinue
+        foreach ($cmd in $cmds) {
+            if ($cmd.Source -and -not (Test-WindowsStorePythonStub $cmd.Source)) {
+                $candidates += @{ Exe = $cmd.Source; Prefix = @() }
+            }
+        }
+    }
     foreach ($cand in $candidates) {
         try {
             $out = & $cand.Exe @($cand.Prefix + @("-c", "import sys; print(sys.version_info[0])")) 2>$null
@@ -115,7 +127,25 @@ function Find-Python3 {
 
 $script:Py = Find-Python3
 if (-not $script:Py) {
-    Write-Fail "Python 3.8+ is required. Install from https://www.python.org/downloads/ and re-run."
+    Write-Fail "Python 3.9+ is required (Microsoft Store WindowsApps aliases are skipped). Install with 'winget install -e --id Python.Python.3.12' or from https://www.python.org/downloads/ and re-run."
+}
+
+function Register-SethopUninstallEntry([string]$Version, [string]$InstallDir) {
+    # Per-user HKCU Add/Remove Programs entry (never requires Administrator).
+    $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\sethop"
+    try {
+        New-Item -Path $regPath -Force | Out-Null
+        Set-ItemProperty -Path $regPath -Name "DisplayName" -Value "sethop"
+        Set-ItemProperty -Path $regPath -Name "DisplayVersion" -Value $Version
+        Set-ItemProperty -Path $regPath -Name "Publisher" -Value "sethop"
+        Set-ItemProperty -Path $regPath -Name "InstallLocation" -Value $InstallDir
+        Set-ItemProperty -Path $regPath -Name "UninstallString" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
+        Set-ItemProperty -Path $regPath -Name "NoModify" -Value 1 -Type DWord
+        Set-ItemProperty -Path $regPath -Name "NoRepair" -Value 1 -Type DWord
+        Write-Ok "Registered per-user uninstall entry (Add/Remove Programs)"
+    } catch {
+        Write-Warn "Could not register per-user uninstall entry: $_"
+    }
 }
 
 function Invoke-Python {
@@ -251,8 +281,9 @@ Write-Ok "Release metadata: sethop $($source.Version)"
 # ---------------------------------------------------------------- account / no-warp path
 if ($skipRouting) {
     Write-Step "2/2" "Installing sethop (no routing)"
-    Write-Muted "Routing skipped ($modeLabel mode) — opencode uses your direct network"
+    Write-Muted "Routing skipped ($modeLabel mode) — user-local only, no Administrator required"
     Install-SethopFiles $source
+    Register-SethopUninstallEntry $source.Version $shareDir
     Write-Box "Setup complete  ·  $modeLabel mode" "Switch later with: toggle.ps1 unlimited"
     exit 0
 }
@@ -336,6 +367,7 @@ if ($needDownload) {
 Write-Step "4/5" "Installing sethop CLI & dashboard"
 
 Install-SethopFiles $source
+Register-SethopUninstallEntry $source.Version $shareDir
 if (Test-Path $openhopExe) {
     Invoke-SethopModule $shareDir @("manifest-add-file", "--path", $openhopExe, "--kind", "upstream-exe") | Out-Null
 }

@@ -31,9 +31,14 @@ def sha256_bytes(data: bytes) -> str:
 
 def make_paths(root: Path, platform: str = "linux") -> Paths:
     home = root / "home"
-    env = {"HOME": str(home), "XDG_STATE_HOME": str(root / "state")}
+    env = {
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(root / "state"),
+        "XDG_CONFIG_HOME": str(root / "config"),
+    }
     if platform == "windows":
         env["LOCALAPPDATA"] = str(root / "localappdata")
+        env["APPDATA"] = str(root / "appdata")
         env["USERPROFILE"] = str(home)
     return Paths.resolve(
         platform=platform,
@@ -41,6 +46,20 @@ def make_paths(root: Path, platform: str = "linux") -> Paths:
         home=home,
         etc_dir=root / "etc",
     )
+
+
+class FakeClock:
+    """Deterministic controllable clock for collector/history/heal tests."""
+
+    def __init__(self, start: float = 1700000000.0) -> None:
+        self._now = float(start)
+
+    def __call__(self) -> float:
+        return self._now
+
+    def advance(self, seconds: float) -> float:
+        self._now += float(seconds)
+        return self._now
 
 
 def write_release(

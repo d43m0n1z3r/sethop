@@ -1,0 +1,1175 @@
+"""Interactive dashboard application controller and CLI entry point."""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
+
+from ..collector import Collector, Snapshot
+from ..config import ConfigResult, load_config
+from ..heal import HealConfig, HealEngine, HealPolicy
+from ..history import compute_stats
+from ..notify import Notifier, NotifyConfig
+from ..paths import Paths
+from ..probes import ServiceInfo, warp_cmd
+from ..util import run_cmd
+from . import theme
+from .agent import AgentClient, run_agent
+from .input import build_keymap, copy_to_clipboard, parse_sgr_mouse, reverse_keymap
+from .render import render_frame, render_once
+from .views import (
+    ActivityEntry,
+    CommandOutput,
+    PANEL_ORDER,
+    QuickAction,
+    RenderState,
+    filter_log_lines,
+)
+from .widgets import MouseEvent
+
+# Lazy-loaded only for interactive TUI mode so headless flags never import blessed.
+_BLESSED_TERM: Any = None
+
+
+def _load_blessed_terminal():
+    global _BLESSED_TERM
+    if _BLESSED_TERM is None:
+        try:
+            from blessed import Terminal as _Terminal  # type: ignore
+
+            _BLESSED_TERM = _Terminal
+        except ImportError:
+            _BLESSED_TERM = False
+    return _BLESSED_TERM if _BLESSED_TERM is not False else None
+
+
+def _default_quick_actions(keymap: Dict[str, str]) -> List[QuickAction]:
+    return [
+        QuickAction(keymap.get("hop", "h"), "Hop", "action_hop"),
+        QuickAction(keymap.get("doctor", "d"), "Doctor", "action_doctor"),
+        QuickAction(keymap.get("toggle", "t"), "Toggle", "action_toggle"),
+        QuickAction(keymap.get("connect", "c"), "Connect", "action_connect"),
+        QuickAction(keymap.get("disconnect", "s"), "Disconnect", "action_disconnect"),
+        QuickAction(keymap.get("fix_proxy", "f"), "Fix proxy", "action_fix_proxy"),
+        QuickAction(keymap.get("start_services", "1"), "Start svc", "action_start_services"),
+        QuickAction(keymap.get("stop_services", "0"), "Stop svc", "action_stop_services"),
+        QuickAction(keymap.get("refresh", "r"), "Refresh", "action_refresh"),
+        QuickAction(keymap.get("logs", "l"), "Logs", "action_open_logs"),
+        QuickAction(keymap.get("analytics", "a"), "Stats", "action_open_analytics"),
+        QuickAction(keymap.get("help", "?"), "Help", "action_open_help"),
+    ]
+
+
+class Dashboard:
+    def __init__(
+        self,
+        refresh_interval: Optional[float] = None,
+        config_path: Optional[Path] = None,
+        profile: Optional[str] = None,
+        collector: Optional[Collector] = None,
+        attach: bool = False,
+        script_dir: Optional[Path] = None,
+    ) -> None:
+        self.term: Any = None
+        self.script_dir = Path(script_dir) if script_dir is not None else Path(__file__).resolve().parent
+        self.paths = Paths.resolve(config_path=config_path)
+        self.platform = self.paths.platform
+        cli_overrides = (
+            {"collector": {"refresh_interval": float(refresh_interval)}}
+            if refresh_interval is not None
+            else None
+        )
+        self.config: ConfigResult = load_config(
+            paths=self.paths,
+            config_path=config_path,
+            profile=profile,
+            cli_overrides=cli_overrides,
+        )
+
+        # Apply theme & color settings (respecting NO_COLOR).
+        theme.set_theme(str(self.config.get("ui", "theme", "dark")))
+        cfg_color = bool(self.config.get("ui", "color", True))
+        theme.set_color_enabled(cfg_color and theme.supports_color())
+
+        # Configurable keymap with collision validation.
+        self.keymap, km_warnings = build_keymap(self.config.data.get("keys"))
+        self._key_dispatch = reverse_keymap(self.keymap)
+        self.quick_actions = _default_quick_actions(self.keymap)
+
+        self.lock = threading.RLock()
+        self.running = True
+        self.paused = False
+        cfg_refresh = float(self.config.get("collector", "refresh_interval", 2.0))
+        self.refresh_interval = max(1.0, min(30.0, cfg_refresh))
+        self.last_refresh_at = 0.0
+        self.last_refresh_duration_ms = 0
+        self.refreshing = False
+        self.spin_idx = 0
+
+        self.proxy_host = str(self.config.get("collector", "proxy_host", "127.0.0.1"))
+        self.proxy_port = int(self.config.get("collector", "proxy_port", 40000))
+
+        self.activity: Deque[ActivityEntry] = collections.deque(maxlen=200)
+        self.last_command: Optional[CommandOutput] = None
+        self.busy_action: Optional[str] = None
+        self.status_message = ""
+        self.status_level = "info"
+        self.status_until = 0.0
+
+        # Optional attach mode (falls back gracefully to embedded collector if agent absent).
+        self.agent_client: Optional[AgentClient] = AgentClient(self.paths) if attach else None
+        self.attached = False
+
+        self.collector = collector or Collector(
+            paths=self.paths,
+            config=self.config,
+            script_dir=self.script_dir,
+            acquire_lock=True,
+            on_event=self._on_collector_event,
+        )
+        self._owns_collector = collector is None
+
+        # Opt-in self-healing and notifications (both OFF by default).
+        self._action_lock = threading.Lock()
+        self.notifier = Notifier(
+            NotifyConfig.from_mapping(self.config.data.get("notifications")),
+            platform=self.platform,
+            audit_fn=lambda e, c, d: self.collector.history.append("notification", {"event": e, "channel": c, "detail": d}),
+        )
+        self.heal_policy = HealPolicy(HealConfig.from_mapping(self.config.data.get("heal")))
+        self.heal_engine = HealEngine(
+            self.heal_policy,
+            warp_cli=self.collector.resolved_paths().warp_cli,
+            proxy_port=self.proxy_port,
+            audit_fn=self.collector.record_heal_action,
+            notify_fn=lambda ev, title, msg: self.notifier.enqueue(ev, title, msg),
+            action_lock=self._action_lock,
+        )
+
+        # Mirror fields for convenient access & backwards compatibility.
+        self.mode = "unknown"
+        self.mode_detail = ""
+        self.warp_status = "unknown"
+        self.warp_detail = ""
+        self.warp_mode = ""
+        self.warp_protocol = ""
+        self.egress_ip = ""
+        self.egress_meta = ""
+        self.egress_latency_ms: Optional[int] = None
+        self.connected_since: Optional[float] = None
+        self.proxy_open: Optional[bool] = None
+        self.services: List[ServiceInfo] = []
+        self.rotation_count = self.collector.rotation_count
+        self.guard_hops: Optional[int] = self.collector.guard_hops
+        self.guard_burnt_count = self.collector.guard_burnt_count
+        self.last_hop_ts: Optional[str] = self.collector.last_hop_ts
+        self.quota_hit_count = self.collector.quota_hit_count
+        self.last_quota_hit: Optional[str] = self.collector.last_quota_hit
+        self.last_quota_ts: Optional[str] = self.collector.last_quota_ts
+        self.opencode_log_file: Optional[Path] = self.collector.opencode_log_file
+        self.log_tail_lines: List[str] = []
+        self.stats: Dict[str, Any] = {}
+
+        # Paths
+        self.warp_cli: Optional[Path] = None
+        self.hop_bin: Optional[Path] = None
+        self.doctor_bin: Optional[Path] = None
+        self.toggle_script: Optional[Path] = None
+        self.openhop_shim: Optional[Path] = None
+        self.openhop_exe: Optional[Path] = None
+        self.launchd_plist = self.paths.launchd_plist
+        self.state_file = self.paths.collector_state_file
+
+        # UI navigation state
+        self.view = "main"
+        self.selected_action = 0
+        focus_init = str(self.config.get("ui", "panel_focus", "warp"))
+        self.focused_panel = focus_init if focus_init in PANEL_ORDER else "warp"
+        self.scroll_offset = 0
+        self.activity_scroll = 0
+        self.logs_tab = "activity"
+        self.follow_tail = True
+        self.search_query = ""
+        self.search_active = False
+        self.search_match_index = 0
+        self.search_match_count = 0
+        self.pending_confirm: Optional[Tuple[str, Callable[[], None]]] = None
+        self.hit_boxes: List[Any] = []
+        self._snapshot_mode = False
+        self._last_size: Tuple[int, int] = (0, 0)
+        self._last_view = ""
+        self._needs_full_clear = True
+
+        self.resolve_paths()
+        for err_msg in self.config.errors:
+            self.add_activity("error", f"Config error: {err_msg}")
+        for warn_msg in list(self.config.warnings) + km_warnings:
+            self.add_activity("warn", f"Config warning: {warn_msg}")
+        if self.collector.read_only:
+            self.add_activity("warn", f"Collector {self.collector.writer_status}")
+            self.set_status("Read-only mode: another instance holds history lock", "warn", 8.0)
+        self.add_activity("info", f"Dashboard ready ({self.platform})")
+
+    def _on_collector_event(self, event_type: str, data: Dict[str, Any]) -> None:
+        if event_type == "warp_transition":
+            new_st = str(data.get("to", "unknown"))
+            prev_st = str(data.get("from", "unknown"))
+            level = "ok" if new_st == "connected" else ("warn" if new_st in ("connecting", "disconnected", "tos_required") else "error")
+            self.add_activity(level, f"WARP state: {prev_st} -> {new_st}")
+        elif event_type == "service_transition":
+            svc = str(data.get("service", "svc"))
+            prev_s = str(data.get("from", "unknown"))
+            new_s = str(data.get("to", "unknown"))
+            level = "ok" if new_s == "active" else ("error" if new_s == "failed" else "warn")
+            self.add_activity(level, f"Service {svc}: {prev_s} -> {new_s}")
+            if new_s in ("failed", "inactive"):
+                self.notifier.enqueue("service_down", f"sethop: {svc} {new_s}", f"{svc} changed from {prev_s} to {new_s}")
+        elif event_type == "quota_hit":
+            summary = str(data.get("summary", ""))
+            self.add_activity("warn", f"Quota hit detected: {summary[:60]}")
+            self.notifier.enqueue("quota_hit", "sethop: quota hit", summary[:200])
+
+    def resolve_paths(self) -> None:
+        resolved = self.collector.resolved_paths()
+        self.warp_cli = resolved.warp_cli
+        self.hop_bin = resolved.hop_bin
+        self.doctor_bin = resolved.doctor_bin
+        self.toggle_script = resolved.toggle_script
+        self.openhop_shim = resolved.openhop_shim
+        self.openhop_exe = resolved.openhop_exe
+        self.launchd_plist = resolved.launchd_plist or self.paths.launchd_plist
+        self.heal_engine.warp_cli = resolved.warp_cli
+
+    def add_activity(self, level: str, message: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        with self.lock:
+            self.activity.append(ActivityEntry(ts, level, message))
+
+    def set_status(self, message: str, level: str = "info", duration: float = 5.0) -> None:
+        with self.lock:
+            self.status_message = message
+            self.status_level = level
+            self.status_until = time.monotonic() + duration
+
+    def _sync_from_snapshot(self, snap: Snapshot) -> None:
+        with self.lock:
+            self.mode = snap.mode
+            self.mode_detail = snap.mode_detail
+            self.proxy_open = snap.proxy_open
+            self.warp_status = snap.warp_status
+            self.warp_detail = snap.warp_detail
+            self.warp_mode = snap.warp_mode
+            self.warp_protocol = snap.warp_protocol
+            self.egress_ip = snap.egress_ip
+            self.egress_meta = snap.egress_meta
+            self.egress_latency_ms = snap.egress_latency_ms
+            self.connected_since = self.collector.connected_since
+            self.services = list(snap.services)
+            self.rotation_count = snap.rotation_count
+            self.guard_hops = snap.guard_hops
+            self.guard_burnt_count = snap.guard_burnt_count
+            self.last_hop_ts = snap.last_hop_ts
+            self.quota_hit_count = snap.quota_hit_count
+            self.last_quota_hit = snap.last_quota_hit
+            self.last_quota_ts = snap.last_quota_ts
+            self.opencode_log_file = Path(snap.opencode_log_file) if snap.opencode_log_file else None
+            self.log_tail_lines = list(self.collector.log_tail_lines)
+            self.last_refresh_at = self.collector.last_refresh_at
+            self.last_refresh_duration_ms = snap.refresh_duration_ms
+
+    def _sync_from_dict(self, data: Dict[str, Any]) -> None:
+        proxy = data.get("proxy") or {}
+        warp = data.get("warp") or {}
+        tel = data.get("telemetry") or {}
+        col = data.get("collector") or {}
+        with self.lock:
+            self.mode = str(data.get("mode", "unknown"))
+            self.mode_detail = str(data.get("mode_detail", ""))
+            self.proxy_open = proxy.get("open")
+            self.warp_status = str(warp.get("status", "unknown"))
+            self.warp_detail = str(warp.get("detail", ""))
+            self.warp_mode = str(warp.get("mode", ""))
+            self.warp_protocol = str(warp.get("protocol", ""))
+            self.egress_ip = str(warp.get("egress_ip", ""))
+            self.egress_meta = str(warp.get("egress_meta", ""))
+            self.egress_latency_ms = warp.get("egress_latency_ms")
+            self.services = [
+                ServiceInfo(s.get("key", ""), s.get("label", ""), s.get("state", "unknown"), s.get("note", ""))
+                for s in (data.get("services") or [])
+                if isinstance(s, dict)
+            ]
+            self.rotation_count = int(tel.get("rotation_count", 0) or 0)
+            self.guard_hops = tel.get("guard_hops")
+            self.guard_burnt_count = int(tel.get("guard_burnt_count", 0) or 0)
+            self.last_hop_ts = tel.get("last_hop_ts")
+            self.quota_hit_count = int(tel.get("quota_hit_count", 0) or 0)
+            self.last_quota_hit = tel.get("last_quota_hit")
+            self.last_quota_ts = tel.get("last_quota_ts")
+            self.last_refresh_duration_ms = int(col.get("refresh_duration_ms", 0) or 0)
+            self.last_refresh_at = time.monotonic()
+
+    def _refresh_stats(self) -> None:
+        events = self.collector.history.read_events()
+        reset_utc = str(self.config.get("quota", "reset_time_utc", "01:05"))
+        with self.lock:
+            self.stats = compute_stats(events, reset_time_utc=reset_utc)
+
+    def refresh(self, force_egress: bool = False) -> None:
+        with self.lock:
+            if self.refreshing:
+                return
+            self.refreshing = True
+        try:
+            if self.agent_client is not None:
+                ok, payload, err = self.agent_client.fetch_snapshot()
+                if ok and payload is not None:
+                    self.attached = True
+                    self._sync_from_dict(payload)
+                    return
+                if self.attached:
+                    self.add_activity("warn", f"Agent disconnected ({err}); falling back to embedded collector")
+                self.attached = False
+            self.resolve_paths()
+            snap = self.collector.refresh(force_egress=force_egress)
+            self._sync_from_snapshot(snap)
+            if self.view == "analytics":
+                self._refresh_stats()
+            if not self.collector.read_only and self.heal_policy.config.enabled:
+                decisions = self.heal_policy.evaluate(
+                    snap,
+                    paused=self.paused,
+                    manual_busy=bool(self.busy_action),
+                )
+                for dec in decisions:
+                    if not dec.suppressed:
+                        threading.Thread(target=self.heal_engine.execute_decision, args=(dec,), daemon=True).start()
+        finally:
+            with self.lock:
+                self.refreshing = False
+
+    def start_background_refresh(self, force_egress: bool = False) -> None:
+        with self.lock:
+            if self.refreshing:
+                return
+        threading.Thread(target=self.refresh, args=(force_egress,), daemon=True).start()
+
+    def _render_state(self) -> RenderState:
+        return RenderState(
+            platform=self.platform,
+            mode=self.mode,
+            mode_detail=self.mode_detail,
+            proxy_port=self.proxy_port,
+            proxy_open=self.proxy_open,
+            warp_status=self.warp_status,
+            warp_detail=self.warp_detail,
+            warp_mode=self.warp_mode,
+            warp_protocol=self.warp_protocol,
+            egress_ip=self.egress_ip,
+            egress_meta=self.egress_meta,
+            egress_latency_ms=self.egress_latency_ms,
+            connected_since=self.connected_since,
+            services=list(self.services),
+            rotation_count=self.rotation_count,
+            guard_hops=self.guard_hops,
+            guard_burnt_count=self.guard_burnt_count,
+            last_hop_ts=self.last_hop_ts,
+            quota_hit_count=self.quota_hit_count,
+            last_quota_hit=self.last_quota_hit,
+            last_quota_ts=self.last_quota_ts,
+            opencode_log_file=self.opencode_log_file,
+            log_tail_lines=list(self.log_tail_lines),
+            activity=list(self.activity),
+            last_command=self.last_command,
+            quick_actions=list(self.quick_actions),
+            selected_action=self.selected_action,
+            focused_panel=self.focused_panel,
+            view=self.view,
+            logs_tab=self.logs_tab,
+            follow_tail=self.follow_tail,
+            search_query=self.search_query,
+            search_active=self.search_active,
+            search_match_index=self.search_match_index,
+            search_match_count=self.search_match_count,
+            scroll_offset=self.scroll_offset,
+            activity_scroll=self.activity_scroll,
+            paused=self.paused,
+            refreshing=self.refreshing,
+            refresh_interval=self.refresh_interval,
+            last_refresh_at=self.last_refresh_at,
+            last_refresh_duration_ms=self.last_refresh_duration_ms,
+            spin_idx=self.spin_idx,
+            busy_action=self.busy_action,
+            status_message=self.status_message,
+            status_level=self.status_level,
+            status_until=self.status_until,
+            pending_confirm_prompt=self.pending_confirm[0] if self.pending_confirm else None,
+            snapshot_mode=self._snapshot_mode,
+            read_only=self.collector.read_only,
+            stats=dict(self.stats),
+            paths_summary=[
+                ("warp-cli", self.warp_cli),
+                ("hop", self.hop_bin),
+                ("doctor", self.doctor_bin),
+                ("toggle", self.toggle_script),
+                ("shim", self.openhop_shim if self.platform != "windows" else self.openhop_exe),
+                ("opencode log", self.opencode_log_file),
+                ("state file", self.state_file if self.state_file.exists() else None),
+            ],
+            keymap=dict(self.keymap),
+        )
+
+    def render_frame(self, width: int, height: int) -> List[str]:
+        with self.lock:
+            rs = self._render_state()
+            lines = render_frame(rs, width, height)
+            self.hit_boxes = rs.hit_boxes
+            self.scroll_offset = rs.scroll_offset
+            self.activity_scroll = rs.activity_scroll
+            self.search_match_count = rs.search_match_count
+            return lines
+
+    def render_once(self) -> str:
+        self._snapshot_mode = True
+        self.refresh(force_egress=True)
+        try:
+            term_w = shutil.get_terminal_size((96, 28)).columns
+        except OSError:
+            term_w = 96
+        return render_once(self._render_state(), width=term_w)
+
+    # ------------------------------------------------------------------ actions
+    def _run_action_async(self, label: str, fn: Callable[[], None]) -> None:
+        with self.lock:
+            if self.busy_action:
+                self.set_status(f"Busy: {self.busy_action} is still running", "warn", 3.0)
+                return
+            self.busy_action = label
+        self.set_status(f"{label}…", "info", 120.0)
+
+        def worker() -> None:
+            acquired = self._action_lock.acquire(blocking=True, timeout=5.0)
+            try:
+                fn()
+            except Exception as exc:
+                self.add_activity("error", f"{label} error: {exc}")
+                self.set_status(f"{label} failed: {exc}", "error", 6.0)
+            finally:
+                if acquired:
+                    self._action_lock.release()
+                with self.lock:
+                    self.busy_action = None
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _record_command(self, title: str, cmd_display: str, rc: Optional[int], out: str, err: str, run_err: Optional[str], duration: float) -> CommandOutput:
+        parts = [p for p in (out.rstrip(), err.rstrip(), f"Error: {run_err}" if run_err else "") if p]
+        body = "\n".join(parts) if parts else "(no output)"
+        res = CommandOutput(
+            title=title,
+            command=cmd_display,
+            returncode=rc,
+            output=body,
+            duration_s=duration,
+            timestamp=datetime.now().strftime("%H:%M:%S"),
+        )
+        with self.lock:
+            self.last_command = res
+        return res
+
+    def action_hop(self) -> None:
+        if not self.hop_bin or not self.hop_bin.exists():
+            msg = "opencode-unlimited-hop not found — run installer first" if self.platform != "windows" else "openhop.exe not found"
+            self.add_activity("error", msg)
+            self.set_status(msg, "error", 6.0)
+            return
+
+        def task() -> None:
+            argv = [str(self.hop_bin), "--hop"] if self.platform == "windows" else [str(self.hop_bin)]
+            pre_ip = self.egress_ip
+            t0 = time.monotonic()
+            rc, out, err, run_err = run_cmd(argv, timeout=60.0)
+            dur = time.monotonic() - t0
+            self._record_command("Hop (new IP)", " ".join(argv), rc, out, err, run_err, dur)
+            self.collector.invalidate_settings_cache()
+            if rc == 0:
+                self.collector.record_hop(ok=True, duration_s=dur, pre_ip=pre_ip)
+                self.add_activity("ok", f"Hop completed in {dur:.1f}s")
+                self.set_status(f"Hop completed ({dur:.1f}s) — refreshing IP", "ok", 5.0)
+            else:
+                reason = run_err or f"exit code {rc}"
+                self.collector.record_hop(ok=False, duration_s=dur, pre_ip=pre_ip, error=reason)
+                self.notifier.enqueue("hop_failed", "sethop: hop failed", reason)
+                self.add_activity("error", f"Hop failed ({reason})")
+                self.set_status(f"Hop failed ({reason}) — press [o] for output", "error", 7.0)
+                with self.lock:
+                    self.view = "output"
+                    self.scroll_offset = 0
+                    self._needs_full_clear = True
+            self.refresh(force_egress=True)
+
+        self._run_action_async("Hopping to new IP", task)
+
+    def action_doctor(self) -> None:
+        if not self.doctor_bin or not self.doctor_bin.exists():
+            msg = "opencode-unlimited-doctor not found — run installer first" if self.platform != "windows" else "openhop.exe not found"
+            self.add_activity("error", msg)
+            self.set_status(msg, "error", 6.0)
+            return
+
+        def task() -> None:
+            argv = [str(self.doctor_bin), "--doctor"] if self.platform == "windows" else [str(self.doctor_bin)]
+            t0 = time.monotonic()
+            rc, out, err, run_err = run_cmd(argv, timeout=45.0)
+            dur = time.monotonic() - t0
+            self._record_command("Health check (doctor)", " ".join(argv), rc, out, err, run_err, dur)
+            level = "ok" if rc == 0 else "error"
+            summary = f"Doctor finished (exit {rc})" if rc is not None else f"Doctor error: {run_err}"
+            self.add_activity(level, f"{summary} in {dur:.1f}s")
+            self.set_status(summary, level, 5.0)
+            with self.lock:
+                self.view = "output"
+                self.scroll_offset = 0
+                self._needs_full_clear = True
+
+        self._run_action_async("Running doctor", task)
+
+    def action_toggle(self) -> None:
+        target = "account" if self.mode == "unlimited" else "unlimited"
+        if not self.toggle_script or not self.toggle_script.exists():
+            msg = "toggle script not found" if self.platform != "windows" else "toggle.ps1 not found"
+            self.add_activity("error", msg)
+            self.set_status(msg, "error", 6.0)
+            return
+        self.pending_confirm = (f"Switch mode from {self.mode} to {target}?", lambda: self._execute_toggle(target))
+
+    def _execute_toggle(self, target: str) -> None:
+        script = self.toggle_script
+        if script is None:
+            return
+
+        def task() -> None:
+            argv = ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script), target] if self.platform == "windows" else ["bash", str(script), target]
+            t0 = time.monotonic()
+            rc, out, err, run_err = run_cmd(argv, timeout=90.0)
+            dur = time.monotonic() - t0
+            self._record_command(f"Toggle mode → {target}", " ".join(argv), rc, out, err, run_err, dur)
+            if rc == 0:
+                self.add_activity("ok", f"Switched mode to {target} ({dur:.1f}s)")
+                self.set_status(f"Mode switched to {target}", "ok", 5.0)
+            else:
+                reason = run_err or f"exit code {rc}"
+                self.add_activity("error", f"Mode toggle failed ({reason})")
+                self.set_status(f"Toggle failed ({reason}) — press [o] for output", "error", 7.0)
+                with self.lock:
+                    self.view = "output"
+                    self.scroll_offset = 0
+                    self._needs_full_clear = True
+            self.collector.invalidate_paths_cache()
+            self.collector.invalidate_settings_cache()
+            self.refresh(force_egress=True)
+
+        self._run_action_async(f"Switching to {target} mode", task)
+
+    def action_connect(self) -> None:
+        if not self.warp_cli or not self.warp_cli.exists():
+            self.add_activity("error", "warp-cli not installed")
+            self.set_status("warp-cli not installed", "error", 5.0)
+            return
+
+        def task() -> None:
+            t0 = time.monotonic()
+            rc, out, err, run_err = warp_cmd(self.warp_cli, ("connect",), timeout=20.0)
+            self._record_command("WARP connect", f"{self.warp_cli} --accept-tos connect", rc, out, err, run_err, time.monotonic() - t0)
+            if rc == 0:
+                self.add_activity("ok", "WARP connect requested")
+                self.set_status("WARP connect requested", "ok", 4.0)
+            else:
+                msg = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                self.add_activity("error", f"WARP connect failed: {msg}")
+                self.set_status(f"Connect failed: {msg[:60]}", "error", 6.0)
+            self.collector.invalidate_settings_cache()
+            self.refresh(force_egress=True)
+
+        self._run_action_async("Connecting WARP", task)
+
+    def action_disconnect(self) -> None:
+        if not self.warp_cli or not self.warp_cli.exists():
+            self.add_activity("error", "warp-cli not installed")
+            self.set_status("warp-cli not installed", "error", 5.0)
+            return
+
+        def task() -> None:
+            t0 = time.monotonic()
+            rc, out, err, run_err = warp_cmd(self.warp_cli, ("disconnect",), timeout=20.0)
+            self._record_command("WARP disconnect", f"{self.warp_cli} --accept-tos disconnect", rc, out, err, run_err, time.monotonic() - t0)
+            if rc == 0:
+                self.add_activity("ok", "WARP disconnected")
+                self.set_status("WARP disconnected", "ok", 4.0)
+            else:
+                msg = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                self.add_activity("error", f"WARP disconnect failed: {msg}")
+                self.set_status(f"Disconnect failed: {msg[:60]}", "error", 6.0)
+            self.collector.invalidate_settings_cache()
+            self.refresh(force_egress=False)
+
+        self._run_action_async("Disconnecting WARP", task)
+
+    def action_fix_proxy(self) -> None:
+        if not self.warp_cli or not self.warp_cli.exists():
+            self.add_activity("error", "warp-cli not installed")
+            self.set_status("warp-cli not installed", "error", 5.0)
+            return
+
+        def task() -> None:
+            t0 = time.monotonic()
+            ok, detail = self.heal_engine._run_fix_proxy()
+            self._record_command("Fix WARP proxy", f"warp-cli MASQUE + proxy :{self.proxy_port}", 0 if ok else 1, detail, "", None, time.monotonic() - t0)
+            self.collector.invalidate_settings_cache()
+            self.add_activity("ok" if ok else "error", detail)
+            self.set_status(detail if ok else f"Fix proxy failed — press [o] for details", "ok" if ok else "error", 5.0)
+            self.refresh(force_egress=True)
+
+        self._run_action_async(f"Fixing WARP proxy (:{self.proxy_port})", task)
+
+    def action_start_services(self) -> None:
+        def task() -> None:
+            t0 = time.monotonic()
+            logs: List[str] = []
+            errors = 0
+            if self.platform == "linux":
+                for label, argv in (
+                    ("keeper", ["sudo", "-n", "systemctl", "start", "opencode-unlimited-keeper.service"]),
+                    ("guard", ["systemctl", "--user", "start", "opencode-unlimited-guard.service"]),
+                ):
+                    rc, out, err, run_err = run_cmd(argv, timeout=15.0)
+                    if rc == 0:
+                        logs.append(f"{label}: started")
+                    else:
+                        errors += 1
+                        logs.append(f"{label}: failed ({run_err or err.strip() or out.strip() or rc})")
+            elif self.platform == "windows" and self.openhop_exe and self.openhop_exe.exists():
+                try:
+                    subprocess.Popen([str(self.openhop_exe), "--tray"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    logs.append(f"Launched {self.openhop_exe} --tray")
+                except OSError as exc:
+                    errors += 1
+                    logs.append(str(exc))
+            self._record_command("Start services", "start openhop services", 0 if errors == 0 else 1, "\n".join(logs), "", None, time.monotonic() - t0)
+            self.set_status("Services started" if errors == 0 else "Service start failed", "ok" if errors == 0 else "error", 5.0)
+            self.refresh(force_egress=True)
+
+        self._run_action_async("Starting services", task)
+
+    def action_stop_services(self) -> None:
+        self.pending_confirm = ("Stop openhop background services?", self._execute_stop_services)
+
+    def _execute_stop_services(self) -> None:
+        def task() -> None:
+            t0 = time.monotonic()
+            logs: List[str] = []
+            errors = 0
+            if self.platform == "linux":
+                for label, argv in (
+                    ("guard", ["systemctl", "--user", "stop", "opencode-unlimited-guard.service"]),
+                    ("keeper", ["sudo", "-n", "systemctl", "stop", "opencode-unlimited-keeper.service"]),
+                ):
+                    rc, out, err, run_err = run_cmd(argv, timeout=15.0)
+                    if rc == 0:
+                        logs.append(f"{label}: stopped")
+                    else:
+                        errors += 1
+                        logs.append(f"{label}: failed ({run_err or err.strip() or out.strip() or rc})")
+            elif self.platform == "windows":
+                rc, _, err, run_err = run_cmd(["taskkill", "/F", "/IM", "openhop.exe"], timeout=10.0)
+                if rc != 0:
+                    errors += 1
+                    logs.append(run_err or err.strip() or f"exit {rc}")
+                else:
+                    logs.append("openhop.exe stopped")
+            self._record_command("Stop services", "stop openhop services", 0 if errors == 0 else 1, "\n".join(logs), "", None, time.monotonic() - t0)
+            self.set_status("Services stopped" if errors == 0 else "Service stop failed", "ok" if errors == 0 else "error", 5.0)
+            self.refresh(force_egress=False)
+
+        self._run_action_async("Stopping services", task)
+
+    def action_refresh(self) -> None:
+        self.set_status("Refreshing status…", "info", 2.0)
+        self.start_background_refresh(force_egress=True)
+
+    def action_open_logs(self) -> None:
+        self.view = "logs"
+        self.scroll_offset = 0
+        self._needs_full_clear = True
+
+    def action_open_analytics(self) -> None:
+        self._refresh_stats()
+        self.view = "analytics"
+        self.scroll_offset = 0
+        self._needs_full_clear = True
+
+    def action_open_help(self) -> None:
+        self.view = "help"
+        self.scroll_offset = 0
+        self._needs_full_clear = True
+
+    def action_open_output(self) -> None:
+        if self.last_command is None:
+            self.set_status("No command output yet — run [d] Doctor or [h] Hop", "info", 3.5)
+            return
+        self.view = "output"
+        self.scroll_offset = 0
+        self._needs_full_clear = True
+
+    def action_copy(self) -> None:
+        if self.view == "output" and self.last_command is not None:
+            text = self.last_command.output
+        elif self.view == "logs":
+            text = "\n".join(self.log_tail_lines if self.logs_tab == "opencode" else [f"{e.timestamp} {e.level} {e.message}" for e in self.activity])
+        else:
+            text = self.egress_ip or f"{self.proxy_host}:{self.proxy_port}"
+        ok, msg = copy_to_clipboard(text, platform=self.platform)
+        self.set_status(msg, "ok" if ok else "warn", 3.0)
+
+    def _jump_search_match(self, delta: int) -> None:
+        if not self.search_query:
+            return
+        lines = self.log_tail_lines if self.logs_tab == "opencode" else [f"{e.timestamp}  {e.level:<5}  {e.message}" for e in reversed(list(self.activity))]
+        _, matches = filter_log_lines(lines, self.search_query)
+        if not matches:
+            self.set_status("No matches", "warn", 2.0)
+            return
+        self.search_match_count = len(matches)
+        self.search_match_index = (self.search_match_index + delta) % len(matches)
+        self.scroll_offset = max(0, matches[self.search_match_index] - 2)
+        self.follow_tail = False
+        self.set_status(f"Match {self.search_match_index + 1}/{len(matches)}", "info", 2.0)
+
+    def handle_key(self, key: object) -> None:
+        if not key:
+            return
+        name = getattr(key, "name", None)
+        ch = str(key)
+        low = ch.lower() if not name else ""
+
+        if self.pending_confirm is not None:
+            _, callback = self.pending_confirm
+            if low == "y" or name == "KEY_ENTER":
+                self.pending_confirm = None
+                callback()
+            elif low == "n" or name == "KEY_ESCAPE":
+                self.pending_confirm = None
+                self.set_status("Cancelled", "info", 2.0)
+            return
+
+        # Active incremental search input in logs view
+        if self.view == "logs" and self.search_active:
+            if name == "KEY_ESCAPE":
+                self.search_active = False
+                self.search_query = ""
+                self.search_match_count = 0
+            elif name == "KEY_ENTER" or ch in ("\r", "\n"):
+                self.search_active = False
+                self._jump_search_match(0)
+            elif name == "KEY_BACKSPACE" or ch in ("\x7f", "\b"):
+                self.search_query = self.search_query[:-1]
+            elif ch and len(ch) == 1 and ord(ch) >= 32:
+                self.search_query += ch
+            return
+
+        if self.view != "main":
+            if name == "KEY_ESCAPE" or low == "q" or (self.view == "help" and ch == "?"):
+                self.view = "main"
+                self.scroll_offset = 0
+                self._needs_full_clear = True
+            elif name == "KEY_UP" or low == "k":
+                self.scroll_offset = max(0, self.scroll_offset - 1)
+                self.follow_tail = False
+            elif name == "KEY_DOWN" or low == "j":
+                self.scroll_offset += 1
+            elif name == "KEY_PGUP":
+                self.scroll_offset = max(0, self.scroll_offset - 10)
+                self.follow_tail = False
+            elif name == "KEY_PGDOWN":
+                self.scroll_offset += 10
+            elif name == "KEY_HOME" or ch == "g":
+                self.scroll_offset = 0
+                self.follow_tail = False
+            elif name == "KEY_END" or ch == "G":
+                self.scroll_offset = 10**6
+            elif ch == self.keymap.get("copy", "y"):
+                self.action_copy()
+            elif self.view == "logs" and ch == self.keymap.get("search", "/"):
+                self.search_active = True
+                self.search_query = ""
+            elif self.view == "logs" and ch == self.keymap.get("follow", "F"):
+                self.follow_tail = not self.follow_tail
+                self.set_status(f"Follow tail: {'on' if self.follow_tail else 'off'}", "info", 2.0)
+            elif self.view == "logs" and ch == "n":
+                self._jump_search_match(1)
+            elif self.view == "logs" and ch == "N":
+                self._jump_search_match(-1)
+            elif name == "KEY_TAB" and self.view == "logs":
+                self.logs_tab = "opencode" if self.logs_tab == "activity" else "activity"
+                self.scroll_offset = 0
+                self._needs_full_clear = True
+            elif low == self.keymap.get("refresh", "r"):
+                self.action_refresh()
+            return
+
+        # Main view navigation
+        if name == "KEY_RIGHT" or name == "KEY_TAB":
+            self.selected_action = (self.selected_action + 1) % len(self.quick_actions)
+            return
+        if name == "KEY_LEFT" or name == "KEY_BTAB":
+            self.selected_action = (self.selected_action - 1) % len(self.quick_actions)
+            return
+        if ch == "]":
+            idx = PANEL_ORDER.index(self.focused_panel)
+            self.focused_panel = PANEL_ORDER[(idx + 1) % len(PANEL_ORDER)]
+            return
+        if ch == "[":
+            idx = PANEL_ORDER.index(self.focused_panel)
+            self.focused_panel = PANEL_ORDER[(idx - 1) % len(PANEL_ORDER)]
+            return
+        if name == "KEY_ENTER" or ch in ("\r", "\n"):
+            getattr(self, self.quick_actions[self.selected_action].handler_name)()
+            return
+        if name == "KEY_ESCAPE" or ch == self.keymap.get("quit", "q"):
+            self.running = False
+            return
+
+        action_name = self._key_dispatch.get(ch) or self._key_dispatch.get(low)
+        if action_name == "hop":
+            self.action_hop()
+        elif action_name == "doctor":
+            self.action_doctor()
+        elif action_name == "toggle":
+            self.action_toggle()
+        elif action_name == "connect":
+            self.action_connect()
+        elif action_name == "disconnect":
+            self.action_disconnect()
+        elif action_name == "fix_proxy":
+            self.action_fix_proxy()
+        elif action_name == "start_services":
+            self.action_start_services()
+        elif action_name == "stop_services":
+            self.action_stop_services()
+        elif action_name == "refresh":
+            self.action_refresh()
+        elif action_name == "logs":
+            self.action_open_logs()
+        elif action_name == "analytics":
+            self.action_open_analytics()
+        elif action_name == "output":
+            self.action_open_output()
+        elif action_name == "help":
+            self.action_open_help()
+        elif action_name == "copy":
+            self.action_copy()
+        elif action_name == "pause":
+            self.paused = not self.paused
+            state = "paused" if self.paused else "resumed"
+            self.set_status(f"Auto-refresh {state}", "info", 3.0)
+            self.add_activity("info", f"Auto-refresh {state}")
+        elif ch in ("+", "="):
+            self.refresh_interval = min(30.0, self.refresh_interval + 1.0)
+            self.set_status(f"Refresh interval: {int(self.refresh_interval)}s", "info", 2.5)
+        elif ch in ("-", "_"):
+            self.refresh_interval = max(1.0, self.refresh_interval - 1.0)
+            self.set_status(f"Refresh interval: {int(self.refresh_interval)}s", "info", 2.5)
+
+    def _read_csi_mouse(self) -> Optional[MouseEvent]:
+        if self.term is None:
+            return None
+        buf: List[str] = []
+        for _ in range(32):
+            nxt = self.term.inkey(timeout=0.05, esc_delay=0.01)
+            if not nxt:
+                return None
+            s = str(nxt)
+            buf.append(s)
+            if len(s) == 1 and (s.isalpha() or s == "~"):
+                break
+        return parse_sgr_mouse("".join(buf))
+
+    def handle_mouse(self, ev: MouseEvent) -> None:
+        if not ev.pressed:
+            return
+        if ev.button == 64:
+            if self.view != "main":
+                self.scroll_offset = max(0, self.scroll_offset - 3)
+                self.follow_tail = False
+            else:
+                self.activity_scroll = max(0, self.activity_scroll - 2)
+            return
+        if ev.button == 65:
+            if self.view != "main":
+                self.scroll_offset += 3
+            else:
+                self.activity_scroll += 2
+            return
+        if ev.button == 2:
+            if self.pending_confirm is not None:
+                self.pending_confirm = None
+                self.set_status("Cancelled", "info", 2.0)
+            elif self.view != "main":
+                self.view = "main"
+                self.scroll_offset = 0
+                self._needs_full_clear = True
+            return
+        if ev.button != 0:
+            return
+        target: Optional[str] = None
+        for box in reversed(self.hit_boxes):
+            if box.row == ev.row and box.col_start <= ev.col <= box.col_end:
+                target = box.action
+                break
+        if not target:
+            return
+        if self.pending_confirm is not None:
+            _, callback = self.pending_confirm
+            if target == "confirm_yes":
+                self.pending_confirm = None
+                callback()
+            elif target == "confirm_no":
+                self.pending_confirm = None
+                self.set_status("Cancelled", "info", 2.0)
+            return
+        if target == "back":
+            self.view = "main"
+            self.scroll_offset = 0
+            self._needs_full_clear = True
+        elif target == "toggle_pause":
+            self.paused = not self.paused
+        elif target == "tab:activity":
+            self.logs_tab = "activity"
+            self.scroll_offset = 0
+            self._needs_full_clear = True
+        elif target == "tab:opencode":
+            self.logs_tab = "opencode"
+            self.scroll_offset = 0
+            self._needs_full_clear = True
+        elif target == "open_activity_logs":
+            self.logs_tab = "activity"
+            self.action_open_logs()
+        elif target == "open_opencode_logs":
+            self.logs_tab = "opencode"
+            self.action_open_logs()
+        elif target.startswith("action:"):
+            idx = int(target.split(":", 1)[1])
+            if 0 <= idx < len(self.quick_actions):
+                self.selected_action = idx
+                getattr(self, self.quick_actions[idx].handler_name)()
+
+    def draw(self) -> None:
+        if self.term is None:
+            return
+        w = max(44, min(140, self.term.width))
+        h = max(16, self.term.height)
+        lines = self.render_frame(w, h)
+        size_changed = (self.term.width, self.term.height) != self._last_size
+        view_changed = self.view != self._last_view
+        buf: List[str] = []
+        if self._needs_full_clear or size_changed or view_changed:
+            buf.append(self.term.clear)
+            self._needs_full_clear = False
+            self._last_size = (self.term.width, self.term.height)
+            self._last_view = self.view
+        else:
+            buf.append(self.term.home)
+        max_lines = max(1, self.term.height)
+        for idx, line in enumerate(lines[:max_lines]):
+            buf.append(line + self.term.clear_eol)
+            if idx < max_lines - 1:
+                buf.append("\n")
+        buf.append(self.term.clear_eos)
+        sys.stdout.write("".join(buf))
+        sys.stdout.flush()
+
+    def close(self) -> None:
+        self.notifier.close()
+        if self._owns_collector:
+            self.collector.close()
+
+    def run(self) -> int:
+        vt_ok = theme.enable_windows_vt()
+        if not vt_ok:
+            theme.set_color_enabled(False)
+        if self.term is None:
+            term_cls = _load_blessed_terminal()
+            self.term = term_cls() if term_cls is not None else None
+        if self.term is None:
+            print(
+                "Note: 'blessed' is not installed; falling back to --once snapshot.",
+                file=sys.stderr,
+            )
+            print(self.render_once())
+            self.close()
+            return 0
+
+        self.start_background_refresh(force_egress=True)
+        try:
+            with self.term.fullscreen(), self.term.cbreak(), self.term.hidden_cursor():
+                if vt_ok:
+                    sys.stdout.write("\x1b[?1000h\x1b[?1006h")
+                    sys.stdout.flush()
+                try:
+                    self.draw()
+                    while self.running:
+                        now = time.monotonic()
+                        if not self.paused and (now - self.last_refresh_at) >= self.refresh_interval:
+                            self.start_background_refresh(force_egress=False)
+                        poll_timeout = 0.12 if (self.busy_action or self.refreshing) else 0.5
+                        key = self.term.inkey(timeout=poll_timeout, esc_delay=0.05)
+                        if key:
+                            if str(key) == "\x1b[":
+                                mouse_ev = self._read_csi_mouse()
+                                if mouse_ev is not None:
+                                    self.handle_mouse(mouse_ev)
+                            else:
+                                self.handle_key(key)
+                        if self.busy_action or self.refreshing:
+                            self.spin_idx += 1
+                        if self.running:
+                            self.draw()
+                except KeyboardInterrupt:
+                    self.running = False
+                finally:
+                    if vt_ok:
+                        sys.stdout.write("\x1b[?1006l\x1b[?1000l")
+                        sys.stdout.flush()
+        finally:
+            self.close()
+        print(theme.style("Dashboard closed.", "ok"))
+        return 0
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="sethop-dash",
+        description="Interactive terminal dashboard and headless collector for sethop",
+    )
+    parser.add_argument("--once", action="store_true", help="Print a single status snapshot and exit")
+    parser.add_argument("--json", action="store_true", help="Print a schema-versioned JSON snapshot (no blessed)")
+    parser.add_argument("--watch", nargs="?", const=-1.0, default=None, type=float, metavar="SEC", help="Stream JSONL snapshots on stdout")
+    parser.add_argument("--metrics", nargs="?", const="127.0.0.1:9100", default=None, metavar="HOST:PORT", help="Serve Prometheus /metrics and /healthz")
+    parser.add_argument("--agent", action="store_true", help="Run explicit local collector agent over Unix socket / token TCP")
+    parser.add_argument("--attach", action="store_true", help="Attach TUI to a running local --agent (falls back if absent)")
+    parser.add_argument("--refresh", type=float, default=None, metavar="SEC", help="Auto-refresh interval (1-30s)")
+    parser.add_argument("--config", type=Path, default=None, help="Path to config.toml override")
+    parser.add_argument("--profile", default=None, help="Named profile from config.toml to merge")
+    parser.add_argument("--theme", choices=list(theme.THEME_NAMES), default=None, help="UI theme override")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
+    return parser.parse_args(argv)
+
+
+def _run_watch(collector: Collector, interval: float) -> int:
+    stop = threading.Event()
+
+    def _handle_sig(signum: int, frame: object) -> None:
+        stop.set()
+
+    prev_int = signal.getsignal(signal.SIGINT)
+    prev_term = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+    try:
+        signal.signal(signal.SIGINT, _handle_sig)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, _handle_sig)
+    except ValueError:
+        pass
+    try:
+        first = True
+        while not stop.is_set():
+            try:
+                snap = collector.refresh(force_egress=first)
+                first = False
+                sys.stdout.write(json.dumps(snap.to_dict(), sort_keys=True) + "\n")
+                sys.stdout.flush()
+            except Exception as exc:
+                print(f"sethop-dash: refresh error: {exc}", file=sys.stderr)
+            if stop.wait(interval):
+                break
+    finally:
+        try:
+            signal.signal(signal.SIGINT, prev_int)
+            if prev_term is not None and hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, prev_term)
+        except ValueError:
+            pass
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+
+    # Headless & agent modes never import blessed.
+    if args.json or args.watch is not None or args.metrics is not None or args.agent:
+        paths = Paths.resolve(config_path=args.config)
+        cli_overrides: Dict[str, Any] = {}
+        if args.refresh is not None:
+            cli_overrides.setdefault("collector", {})["refresh_interval"] = float(args.refresh)
+        if args.theme is not None:
+            cli_overrides.setdefault("ui", {})["theme"] = args.theme
+        cfg = load_config(paths=paths, config_path=args.config, profile=args.profile, cli_overrides=cli_overrides or None)
+        for err_msg in cfg.errors:
+            print(f"sethop-dash: config error: {err_msg}", file=sys.stderr)
+        for warn_msg in cfg.warnings:
+            print(f"sethop-dash: config warning: {warn_msg}", file=sys.stderr)
+        interval = max(1.0, min(30.0, float(cfg.get("collector", "refresh_interval", 2.0))))
+        if args.watch is not None and args.watch > 0:
+            interval = max(0.5, min(300.0, float(args.watch)))
+
+        with Collector(paths=paths, config=cfg, script_dir=Path(__file__).resolve().parent, acquire_lock=True) as collector:
+            if collector.read_only:
+                print(f"sethop-dash: {collector.writer_status}", file=sys.stderr)
+            if args.json:
+                snap = collector.refresh(force_egress=True)
+                print(json.dumps(snap.to_dict(), indent=2, sort_keys=True))
+                return 0
+            if args.watch is not None:
+                return _run_watch(collector, interval)
+            if args.agent:
+                return run_agent(collector, paths, refresh_interval=interval)
+            from ..metrics import serve_metrics
+
+            def _announce(host: str, port: int) -> None:
+                print(f"sethop-dash metrics listening on http://{host}:{port}/metrics", file=sys.stderr)
+
+            return serve_metrics(collector, bind=args.metrics, refresh_interval=interval, on_started=_announce)
+
+    if args.no_color or os.environ.get("NO_COLOR") is not None:
+        theme.set_color_enabled(False)
+    elif not sys.stdout.isatty() and args.once:
+        theme.set_color_enabled(False)
+
+    if args.theme:
+        theme.set_theme(args.theme)
+
+    dash = Dashboard(
+        refresh_interval=args.refresh,
+        config_path=args.config,
+        profile=args.profile,
+        attach=args.attach,
+    )
+    if args.once:
+        try:
+            print(dash.render_once())
+        finally:
+            dash.close()
+        return 0
+    return dash.run()
+
+
+__all__ = ["Dashboard", "main", "parse_args"]

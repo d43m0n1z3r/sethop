@@ -12,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from sethop import __version__  # noqa: E402
+from sethop.util import parse_version  # noqa: E402
+
+_MAJ, _MIN, _PAT = parse_version(__version__)
+NEXT_V1 = f"{_MAJ}.{_MIN + 1}.{_PAT}"
+NEXT_V2 = f"{_MAJ}.{_MIN + 2}.{_PAT}"
 from sethop.integrity import IntegrityError  # noqa: E402
 from sethop.install import install_files, update, verify_install  # noqa: E402
 from sethop.manifest import load_manifest, save_manifest, set_manifest_files  # noqa: E402
@@ -307,7 +312,7 @@ class UpdateTests(unittest.TestCase):
             source2 = root / "v2"
             _, _, release2_bytes = write_release(
                 source2,
-                version="1.1.0",
+                version=NEXT_V1,
                 overrides={"dashboard/dashboard.py": b"#!/usr/bin/env python3\nprint('v2')\n"},
             )
             mapping2 = release_url_map(base, source2, release2_bytes)
@@ -352,7 +357,7 @@ class UpdateTests(unittest.TestCase):
             new_dashboard = b"#!/usr/bin/env python3\nprint('dashboard v2')\n"
             _, _, release2_bytes = write_release(
                 source2,
-                version="1.1.0",
+                version=NEXT_V1,
                 overrides={
                     "dashboard/dashboard.py": new_dashboard,
                     "installers/toggle.sh": b"#!/usr/bin/env bash\necho toggle2\n",
@@ -366,7 +371,7 @@ class UpdateTests(unittest.TestCase):
             source3 = root / "v2b"
             _, _, release3_bytes = write_release(
                 source3,
-                version="1.2.0",
+                version=NEXT_V2,
                 overrides={
                     "dashboard/dashboard.py": new_dashboard,
                     "installers/toggle.sh": b"#!/usr/bin/env bash\necho toggle2\n",
@@ -399,7 +404,7 @@ class UpdateTests(unittest.TestCase):
                 paths.dashboard_launcher.resolve(), paths.dashboard_py.resolve()
             )
             manifest = load_manifest(paths)
-            self.assertEqual(manifest["version"], "1.2.0")
+            self.assertEqual(manifest["version"], NEXT_V2)
             self.assertEqual(manifest["upstream"]["openhop_version"], "e796fe9")
             manifest_paths = {e["path"]: e for e in manifest["files"]}
             self.assertNotIn(str(paths.package_dir / "extra.py"), manifest_paths)
@@ -421,7 +426,7 @@ class UpdateTests(unittest.TestCase):
             source2 = root / "v2"
             _, _, release2_bytes = write_release(
                 source2,
-                version="1.1.0",
+                version=NEXT_V1,
                 overrides={
                     "dashboard/dashboard.py": b"#!/usr/bin/env python3\nprint('v2')\n",
                     "sethop/extra.py": b"EXTRA = 999\n",
@@ -534,7 +539,7 @@ class UpdateTests(unittest.TestCase):
 
             # Hash mismatch in a fetched file.
             source2 = root / "v2"
-            _, _, release2_bytes = write_release(source2, version="1.1.0")
+            _, _, release2_bytes = write_release(source2, version=NEXT_V1)
             mapping = release_url_map(base, source2, release2_bytes)
             key = next(k for k in mapping if k.endswith("sethop/extra.py"))
             mapping[key] = b"bad"

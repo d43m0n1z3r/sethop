@@ -363,7 +363,7 @@ Similar to Linux, with these differences:
 1. **Stop Services**
    - Linux: `systemctl stop opencode-unlimited-keeper`
    - Linux: `systemctl --user stop opencode-unlimited-guard`
-   - macOS: `launchctl unload opencode-unlimited.plist`
+   - macOS: `launchctl bootout gui/<uid> opencode-unlimited.plist` (legacy fallback)
    - Windows: Stop openhop.exe process
 
 2. **Restore Original opencode**
@@ -507,7 +507,9 @@ Tests use injected fetchers/mock release trees; no live network is required.
 
 ## Configuration
 
-### Connection Types
+### Upstream Routing & WARP Modes
+
+> **Note:** Connection/routing modes below are upstream `openhop` / Cloudflare WARP behaviors. `sethop toggle` and `sethop-dash` manage switching between **unlimited** and **account** mode, local proxy checks, and monitoring — they do not configure Tor or custom proxy pools.
 
 #### Only OpenCode (Recommended)
 - Only OpenCode traffic goes through WARP
@@ -942,7 +944,7 @@ systemctl --user restart opencode-unlimited-guard.service
 
 **Solution:**
 ```bash
-launchctl load ~/Library/LaunchAgents/opencode-unlimited.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/opencode-unlimited.plist
 launchctl list | grep opencode
 ```
 
@@ -1253,6 +1255,53 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Logs | `%LOCALAPPDATA%\openhop\logs\` | `~/.local/share/opencode-unlimited/logs/` | `~/.local/share/opencode-unlimited/logs/` |
 | Services | Windows Services | systemd | launchd |
 
+### Advanced Features Reference (v1.1.0 – v1.6.0)
+
+#### State & Configuration Paths
+
+- **sethop config**: `~/.config/sethop/config.toml` (`XDG_CONFIG_HOME` aware; Windows `%APPDATA%\sethop\config.toml`; override with `SETHOP_CONFIG` or `--config`).
+- **sethop history**: `~/.local/state/sethop/history.jsonl` (size-rotated append-only JSONL; Windows `%LOCALAPPDATA%\sethop\history.jsonl`).
+- **sethop collector state & lock**: `~/.local/state/sethop/state.json`, `~/.local/state/sethop/writer.lock`.
+- **sethop installer log**: `~/.local/state/sethop/install.log`.
+- **Upstream openhop data & guard state**: `~/.local/share/opencode-unlimited/` (distinct from sethop assets under `~/.local/share/sethop/`).
+
+#### Configuration & Profiles
+
+Sections supported in `config.toml`: `[ui]`, `[keys]`, `[collector]`, `[history]`, `[quota]`, `[heal]`, `[notifications]`, `[diagnostics]`, `[updates]`, and named `[profiles.<name>]`.
+Precedence: **CLI flags > environment variables > selected profile > config file > defaults**.
+
+```bash
+sethop config validate
+sethop config show --effective --profile work
+```
+
+#### Headless Observability & Local Agent
+
+```bash
+sethop-dash --json
+sethop-dash --watch=5
+sethop-dash --metrics=127.0.0.1:9100   # serves /metrics and /healthz
+sethop-dash --agent                    # explicit local IPC agent (0600 socket / token TCP)
+sethop-dash --attach                   # attach TUI to running agent (falls back if absent)
+```
+
+#### History, Diagnostics & Redacted Report
+
+```bash
+sethop history --limit 50 --json
+sethop stats --json
+sethop diagnostics --json
+sethop diagnostics --apply-endpoint <ip:port>  # foreground CLI only, interactive sudo
+sethop report --output sethop-report.zip --redact-ips partial
+```
+
+#### Safety Defaults
+
+- Auto-heal (`[heal].enabled`) and notifications (`[notifications].enabled`) are **disabled by default**.
+- Passwordless sudoers contains **exact allow-list entries only** (never wildcards and never `warp-cli tunnel endpoint set`).
+- Webhook secrets are read exclusively from environment variables named in config and are redacted from reports, errors, and history.
+- Package-manager installs (Homebrew, Scoop, winget, AUR, pipx) own only the CLI/TUI package files; `sethop update` refuses self-replacement in package-owned mode.
+
 ### Support
 
 - **openhop Official:** https://openhop.cfd
@@ -1261,4 +1310,4 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 
 ---
 
-*Last updated: December 2026*
+*Last updated: December 2026 (sethop v1.6.0)*

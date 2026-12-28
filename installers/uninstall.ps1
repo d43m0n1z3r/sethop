@@ -1,4 +1,4 @@
-# sethop uninstaller for Windows
+﻿# sethop uninstaller for Windows
 #
 # Removes sethop/openhop files, stops openhop.exe, removes the desktop
 # shortcut, restores the user PATH entry and keeps or purges config/state.
@@ -42,7 +42,11 @@ if ($Purge) { $argsList += "--purge" }
 if (Test-Path (Join-Path $shareDir "sethop\__main__.py")) {
     $env:PYTHONPATH = "$shareDir;$env:PYTHONPATH"
     & $python @($pythonPrefix + $argsList)
-    exit $LASTEXITCODE
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0 -and -not $DryRun) {
+        Remove-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\sethop" -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    exit $rc
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot

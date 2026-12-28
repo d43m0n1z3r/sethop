@@ -158,10 +158,24 @@ OPENHOP_DATA_DIR="$HOME/.local/share/opencode-unlimited"
 OPENHOP_SRC_NAME="openhop-e796fe9"
 OPENHOP_ZIP_URL="https://openhop.cfd/download/openhop-source-e796fe9.zip"
 OPENHOP_ZIP_SHA256="b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a"
+
+# Timestamped install log + ERR trap (created only after arg validation passes)
+INSTALL_LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sethop"
+INSTALL_LOG_FILE="$INSTALL_LOG_DIR/install.log"
+log_line() {
+    if [ -w "$INSTALL_LOG_DIR" ] 2>/dev/null; then
+        printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$INSTALL_LOG_FILE" 2>/dev/null || true
+    fi
+}
+init_install_log() {
+    mkdir -p "$INSTALL_LOG_DIR" 2>/dev/null || true
+    log_line "sethop install started (platform=$PLATFORM mode=$MODE_LABEL)"
+    trap 'ec=$?; log_line "ERROR line=$LINENO exit=$ec cmd=$BASH_COMMAND"; bad "Install failed at line $LINENO (exit $ec): $BASH_COMMAND"; bad "Install log: $INSTALL_LOG_FILE"' ERR
+}
 REPO_RAW_BASE="${SETHOP_RELEASE_BASE:-https://raw.githubusercontent.com/d43m0n1z3r/sethop/main}"
 DASHBOARD_DIR="$SHARE_DIR"
 BIN_DIR="$HOME/.local/bin"
-SETHOP_RELEASE_JSON_SHA256="1e5e1a4b0b2192747f21ab8bf471a994fa370b784dc0dfec6bad24f2c860aa71"
+SETHOP_RELEASE_JSON_SHA256="910ff615ad6b6663cb16ad8b4d0a465c1ebbdf25eb2223dd812c7e53730d1a1e"
 
 SOURCE_DIR=""
 TMP_PATHS=()
@@ -300,22 +314,52 @@ install_warp_linux() {
     local pkr="$1"
     case "$pkr" in
         apt)
-            local codename="bookworm"
+            local codename=""
+            local id_val=""
+            local id_like=""
             if [ -r /etc/os-release ]; then
                 # shellcheck disable=SC1091
                 . /etc/os-release
+                id_val="${ID:-}"
+                id_like="${ID_LIKE:-}"
                 case "${VERSION_CODENAME:-}" in
-                    focal|jammy|noble|bullseye|bookworm|trixie)
+                    focal|jammy|noble|oracular|plucky|bullseye|bookworm|trixie)
                         codename="$VERSION_CODENAME"
                         ;;
                 esac
+                if [ -z "$codename" ]; then
+                    case "${UBUNTU_CODENAME:-}" in
+                        focal|jammy|noble|oracular|plucky)
+                            codename="$UBUNTU_CODENAME"
+                            ;;
+                    esac
+                fi
+            fi
+            if [ -z "$codename" ]; then
+                die "Unsupported apt distro/codename (ID=${id_val:-unknown}, ID_LIKE=${id_like:-none}, VERSION_CODENAME=${VERSION_CODENAME:-none}). Supported: bullseye, bookworm, trixie, focal, jammy, noble, oracular, plucky."
             fi
             muted "Adding Cloudflare WARP apt repository ($codename)..."
             sudo mkdir -p /usr/share/keyrings
             curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg \
                 | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-            echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $codename main" \
-                | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+            case "$codename" in
+                bookworm|trixie|jammy|noble|oracular|plucky)
+                    # Modern deb822 source format; remove stale .list to avoid duplicate warnings.
+                    sudo rm -f /etc/apt/sources.list.d/cloudflare-client.list
+                    cat <<EOF | sudo tee /etc/apt/sources.list.d/cloudflare-client.sources >/dev/null
+Types: deb
+URIs: https://pkg.cloudflareclient.com/
+Suites: $codename
+Components: main
+Signed-By: /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+EOF
+                    ;;
+                *)
+                    sudo rm -f /etc/apt/sources.list.d/cloudflare-client.sources
+                    echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $codename main" \
+                        | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+                    ;;
+            esac
             sudo apt-get update -qq
             sudo apt-get install -y cloudflare-warp
             ;;
@@ -378,19 +422,41 @@ PKR=""
 if [ "$PLATFORM" = "macos" ]; then
     PKR="brew"
     ok "Platform: macOS (Homebrew)"
+    muted "Gatekeeper note: if macOS blocks an app, open System Settings -> Privacy & Security"
+    muted "  or explicitly remove quarantine with: xattr -d com.apple.quarantine <path>"
 else
-    command -v systemctl >/dev/null 2>&1 || die "systemd is required on Linux"
     if [ "$INSTALL_ROUTING" = true ]; then
+        IS_WSL=false
+        grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=true
+        if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+            if [ "$IS_WSL" = true ]; then
+                die "systemd is not active in WSL. Add '[boot]\\nsystemd=true' to /etc/wsl.conf, run 'wsl --shutdown', or re-run with --account / --no-warp."
+            else
+                die "systemd is required for routing mode on Linux. Re-run with --account or --no-warp on non-systemd systems."
+            fi
+        fi
         command -v unzip >/dev/null 2>&1 || die "unzip is required (install it via your package manager)"
-        [ -e /dev/net/tun ] || die "/dev/net/tun missing — enable TUN in your VM/WSL settings"
+        if [ ! -e /dev/net/tun ]; then
+            if [ "$IS_WSL" = true ]; then
+                die "/dev/net/tun missing in WSL — try 'sudo modprobe tun' or verify WSL2 kernel support, or use --account."
+            else
+                die "/dev/net/tun missing — enable TUN in your VM/container settings or re-run with --account."
+            fi
+        fi
+    else
+        ok "Non-routing mode ($MODE_LABEL): skipping systemd and /dev/net/tun checks"
     fi
     command -v apt-get >/dev/null 2>&1 && PKR="apt"
     [ -z "$PKR" ] && command -v dnf >/dev/null 2>&1 && PKR="dnf"
     [ -z "$PKR" ] && command -v pacman >/dev/null 2>&1 && PKR="pacman"
     [ -z "$PKR" ] && command -v zypper >/dev/null 2>&1 && PKR="zypper"
-    [ -z "$PKR" ] && die "No supported package manager found (apt, dnf, pacman, zypper)"
-    ok "Platform: Linux ($PKR)"
+    if [ -z "$PKR" ] && [ "$INSTALL_ROUTING" = true ]; then
+        die "No supported package manager found (apt, dnf, pacman, zypper)"
+    fi
+    ok "Platform: Linux (${PKR:-none})"
 fi
+
+init_install_log
 
 # ---------------------------------------------------------------- account / no-warp path
 if [ "$INSTALL_ROUTING" = false ]; then
@@ -496,9 +562,16 @@ if [ "$PLATFORM" = "linux" ]; then
     fi
 else
     if [ -f "$HOME/Library/LaunchAgents/opencode-unlimited.plist" ]; then
-        launchctl unload "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1 || true
-        launchctl load "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1 || true
-        ok "launchd agent loaded"
+        gui_domain="gui/$(id -u)"
+        launchctl bootout "$gui_domain" "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1 \
+            || launchctl unload "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1 || true
+        if launchctl bootstrap "$gui_domain" "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1; then
+            ok "launchd agent loaded (bootstrap $gui_domain)"
+        elif launchctl load -w "$HOME/Library/LaunchAgents/opencode-unlimited.plist" >/dev/null 2>&1; then
+            ok "launchd agent loaded (legacy load)"
+        else
+            warn "launchd agent could not be loaded automatically"
+        fi
     else
         warn "launchd plist not found yet — openhop may configure it on first launch"
     fi

@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to `sethop` are documented in this file.
+
+## [1.6.0] - 2026-12-29
+
+### Added
+- `pyproject.toml` with console entry points (`sethop`, `sethop-dash`) and Python 3.9+ metadata.
+- Package-owned vs installer-owned detection (`sethop.install.is_package_owned`): package-manager installs refuse self-replacement on `sethop update` and verify only manifest-owned integration files.
+- GitHub Actions release workflow (`.github/workflows/release.yml`) publishing versioned `.tar.gz`, `.zip`, and `SHA256SUMS` assets on tags.
+- Packaging templates under `packaging/` for Homebrew, Scoop, winget, and AUR.
+- Documentation updates for modern `launchctl bootstrap/bootout`, XDG/Windows paths, and new CLI/config/observability features.
+
+## [1.5.0] - 2026-12-29
+
+### Added
+- `sethop/platform_checks.py` with pure helpers for apt deb822 vs legacy `.list` resolution, derivative codename validation, Windows Store `WindowsApps` Python stub detection, and WSL/non-systemd routing diagnostics.
+- Linux installer (`installers/install.sh`): deb822 `.sources` support on Debian 12+ / Ubuntu 22.04+, `UBUNTU_CODENAME` resolution without silent `bookworm` fallback, non-systemd/WSL `--account`/`--no-warp` support, and timestamped `~/.local/state/sethop/install.log` with ERR trap.
+- macOS installer: migrated to `launchctl bootstrap`/`bootout` with legacy fallback and added Gatekeeper quarantine guidance.
+- Windows installer/uninstaller: skips Microsoft Store `WindowsApps` Python aliases, adds `winget` guidance, keeps `-Account`/`-NoWarp` strictly user-local, and registers/removes per-user `HKCU\...\Uninstall\sethop`.
+
+## [1.4.0] - 2026-12-29
+
+### Added
+- Modular TUI package under `sethop/dashboard/` (`theme.py`, `widgets.py`, `input.py`, `views.py`, `render.py`, `agent.py`, `app.py`) with `dashboard/dashboard.py` kept as a thin compatibility entry point.
+- Themes (`dark`, `light`, `high-contrast`, `mono`), `NO_COLOR` support, and Windows VT console detection.
+- Log search (`/` + `n`/`N`), non-conflicting follow-tail toggle (`F`), argv-safe clipboard copy (`y` + OSC 52 fallback), panel focus borders (`[`/`]`), analytics view (`a`), and automatic `--once` fallback when `blessed` is unavailable.
+- Explicit local-only `--agent` / `--attach` IPC over `0600` Unix socket (POSIX) or per-user token loopback TCP (Windows).
+- Recursive `sethop/**/*.py` tracking in `scripts/generate_release.py` and directory creation in `sethop/install.py`.
+
+## [1.3.0] - 2026-12-29
+
+### Added
+- `sethop/heal.py`: opt-in (`heal.enabled = false` default) self-healing watchdog policy engine (cooldowns, exponential backoff, hourly caps, circuit breaker, account-mode guard, exact sudoers-only commands) and verified hop retry engine with IPv6 `/64` burnt-prefix matching.
+- `sethop/notify.py`: bounded async notification dispatcher supporting Linux `notify-send`, argv-safe macOS `osascript`, Windows PowerShell toast, and ntfy/Discord (`allowed_mentions` disabled)/Slack webhooks with URL redaction and per-event cooldowns.
+
+## [1.2.0] - 2026-12-29
+
+### Added
+- `sethop/diagnostics.py`: read-only `OUC_LEAKGUARD` firewall inspection (exact `-nL` allow-listed calls), direct vs proxied `cdn-cgi/trace` DNS/IPv6 leak comparison, TLS reachability check to `opencode.ai:443` through local proxy, WARP endpoint latency benchmark, and foreground-only interactive `--apply-endpoint`.
+- `sethop/report.py`: redacted `.zip`/`.tar.gz` diagnostics bundle export (`sethop report`) scrubbing webhook URLs, API keys, tokens, cookies, query strings, usernames, home paths, and IPs.
+- CLI subcommands: `sethop diagnostics` and `sethop report`.
+
+## [1.1.0] - 2026-12-29
+
+### Added
+- `sethop/toml_compat.py` (stdlib `tomllib` on 3.11+, strict line-numbered subset parser on 3.9/3.10) and `sethop/config.py` (schema, named profiles, precedence, validation, secret redaction).
+- `sethop/logscan.py`: incremental quota-log scanner tracking file ID, byte offset, partial lines, rotation, truncation, and restart deduplication.
+- `sethop/history.py`: size-rotated JSONL history store, legacy `dashboard-state.json` migration, and analytics/reset countdown.
+- `sethop/probes.py` and `sethop/collector.py`: parallel `ThreadPoolExecutor` collector with path/settings caching, single-writer advisory lock, and schema-versioned `Snapshot`.
+- `sethop/metrics.py`: Prometheus exposition formatter and loopback `/metrics` + `/healthz` HTTP server.
+- Headless dashboard flags (`--json`, `--watch`, `--metrics`) with zero `blessed` dependency.
+- CLI subcommands: `sethop config show|validate`, `sethop history`, and `sethop stats`.
+
+## [1.0.0]
+
+- Initial cross-platform installer, mode switcher, narrowed sudoers allow-list, hash-verified updater/manifest, and interactive terminal dashboard.

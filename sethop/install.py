@@ -193,6 +193,7 @@ def install_files(
 
     entries: List[Dict[str, str]] = []
     for rel, dest, mode_bits, kind in planned:
+        dest.parent.mkdir(parents=True, exist_ok=True)
         copy_file_atomic(source_dir / rel, dest, mode=mode_bits)
         entries.append(file_entry(dest, kind))
 
@@ -297,13 +298,48 @@ def install_files(
     return manifest
 
 
-def verify_install(paths: Paths) -> Tuple[bool, List[str]]:
+def is_package_owned(
+    paths: Paths,
+    package_file: Optional[Path] = None,
+    manifest: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Return True when the running sethop package is owned by a package manager.
+
+    Package-owned mode is detected when the running core package lives outside
+    ``paths.share_dir`` or is not recorded as manifest-owned (``kind == "package"``).
+    """
+    pkg_file = Path(package_file if package_file is not None else __file__).resolve()
+    try:
+        share_resolved = paths.share_dir.resolve()
+        inside_share = share_resolved in pkg_file.parents or pkg_file == share_resolved
+    except OSError:
+        inside_share = False
+
+    if not inside_share:
+        return True
+
+    mf = manifest if manifest is not None else load_manifest(paths)
+    owned_pkg_paths = {
+        str(Path(e["path"]).resolve())
+        for e in mf.get("files", [])
+        if isinstance(e, dict) and e.get("kind") == "package" and e.get("path")
+    }
+    return bool(owned_pkg_paths) and str(pkg_file) not in owned_pkg_paths
+
+
+def verify_install(
+    paths: Paths,
+    package_file: Optional[Path] = None,
+) -> Tuple[bool, List[str]]:
     manifest = load_manifest(paths)
     issues: List[str] = []
     if not manifest.get("files"):
         return False, ["no install manifest found"]
+    pkg_owned = is_package_owned(paths, package_file=package_file, manifest=manifest)
     for entry in manifest["files"]:
         if not isinstance(entry, dict):
+            continue
+        if pkg_owned and entry.get("kind") == "package":
             continue
         path = Path(entry.get("path", ""))
         expected = entry.get("sha256", "")
@@ -325,6 +361,7 @@ def update(
     force: bool = False,
     dry_run: bool = False,
     fetcher: Optional[Callable[..., bytes]] = None,
+    package_file: Optional[Path] = None,
 ) -> int:
     """Fetch release.json, verify every updated file, then replace atomically.
 
@@ -335,8 +372,13 @@ def update(
     base = (base_url or _os.environ.get("SETHOP_RELEASE_BASE") or REPO_RAW_BASE).rstrip("/")
     manifest = load_manifest(paths)
     installed_version = manifest.get("version") or __version__
+    pkg_owned = (
+        is_package_owned(paths, package_file=package_file, manifest=manifest)
+        if package_file is not None
+        else False
+    )
     installed = bool(manifest.get("files")) or paths.dashboard_py.exists() or paths.package_dir.exists()
-    if not installed:
+    if not installed and not pkg_owned:
         say(f"sethop is not installed under {paths.share_dir}")
         return 1
 
@@ -358,6 +400,13 @@ def update(
         if check_only:
             say(f"Update available: sethop {installed_version} -> {remote_version}")
             return 0
+        if pkg_owned:
+            say(
+                f"Update available: sethop {installed_version} -> {remote_version}. "
+                "This installation is managed by a package manager — refusing self-replacement. "
+                "Upgrade via your package manager (Homebrew, Scoop, winget, AUR, or pipx)."
+            )
+            return 1
 
         targets = _update_targets(paths, manifest, release)
         if not targets:
@@ -493,6 +542,7 @@ def _update_targets(
 
 __all__ = [
     "install_files",
+    "is_package_owned",
     "update",
     "verify_install",
     "verify_source_against_release",

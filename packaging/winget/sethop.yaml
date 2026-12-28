@@ -1,0 +1,16 @@
+PackageIdentifier: d43m0n1z3r.sethop
+PackageVersion: 1.6.0
+PackageLocale: en-US
+Publisher: d43m0n1z3r
+PackageName: sethop
+PackageUrl: https://github.com/d43m0n1z3r/sethop
+License: MIT
+ShortDescription: Cross-platform installer, mode switcher, and terminal dashboard for openhop
+Installers:
+  - Architecture: neutral
+    InstallerType: zip
+    NestedInstallerType: portable
+    InstallerUrl: https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.0/sethop-1.6.0.zip
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS
+ManifestType: singleton
+ManifestVersion: 1.6.0

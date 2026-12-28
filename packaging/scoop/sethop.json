@@ -1,0 +1,20 @@
+{
+  "version": "1.6.0",
+  "description": "Cross-platform installer, mode switcher, and terminal dashboard for openhop",
+  "homepage": "https://github.com/d43m0n1z3r/sethop",
+  "license": "MIT",
+  "url": "https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.0/sethop-1.6.0.zip",
+  "hash": "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS",
+  "extract_dir": "sethop-1.6.0",
+  "suggest": {
+    "Python 3": "main/python"
+  },
+  "notes": "Scoop owns only the sethop CLI/TUI package. Routing integration remains explicit.",
+  "checkver": {
+    "github": "https://github.com/d43m0n1z3r/sethop"
+  },
+  "autoupdate": {
+    "url": "https://github.com/d43m0n1z3r/sethop/releases/download/v$version/sethop-$version.zip",
+    "extract_dir": "sethop-$version"
+  }
+}

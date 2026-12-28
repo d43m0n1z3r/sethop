@@ -32,7 +32,7 @@ VERSION = __version__
 
 # Files that are installed by sethop / updated by `sethop update`.
 TRACKED_GLOBS = (
-    "sethop/*.py",
+    "sethop/**/*.py",
 )
 TRACKED_FILES = (
     "dashboard/dashboard.py",

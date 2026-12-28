@@ -29,7 +29,10 @@ class Paths:
     platform: str
     etc_dir: Path
     local_appdata: Optional[Path] = None
+    appdata: Optional[Path] = None
     xdg_state_home: Optional[Path] = None
+    xdg_config_home: Optional[Path] = None
+    config_override: Optional[Path] = None
 
     # ---------------------------------------------------------------- factories
     @classmethod
@@ -39,6 +42,7 @@ class Paths:
         env: Optional[Mapping[str, str]] = None,
         home: Optional[Path] = None,
         etc_dir: Optional[Path] = None,
+        config_path: Optional[Path] = None,
     ) -> "Paths":
         env = dict(os.environ if env is None else env)
         plat = platform or detect_platform()
@@ -48,9 +52,15 @@ class Paths:
             else:
                 home = Path(env.get("HOME") or Path.home())
         local = None
+        appdata = None
         if plat == "windows":
             local = Path(env.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+            appdata = Path(env.get("APPDATA") or (home / "AppData" / "Roaming"))
         xdg_state = env.get("XDG_STATE_HOME")
+        xdg_config = env.get("XDG_CONFIG_HOME")
+        cfg_override: Optional[Path] = Path(config_path) if config_path is not None else None
+        if cfg_override is None and env.get("SETHOP_CONFIG"):
+            cfg_override = Path(env["SETHOP_CONFIG"])
         if etc_dir is None:
             # SETHOP_ETC_DIR exists for test isolation and custom prefixes;
             # production always uses /etc.
@@ -61,7 +71,10 @@ class Paths:
             platform=plat,
             etc_dir=Path(etc_dir),
             local_appdata=local,
+            appdata=appdata,
             xdg_state_home=Path(xdg_state) if xdg_state else None,
+            xdg_config_home=Path(xdg_config) if xdg_config else None,
+            config_override=cfg_override,
         )
 
     # ---------------------------------------------------------------- locations
@@ -89,10 +102,48 @@ class Paths:
 
     @property
     def state_dir(self) -> Path:
-        """sethop's own state (install manifest, future config/history)."""
+        """sethop's own state (install manifest, config/history)."""
         if self.platform == "windows":
             return self.share_dir
         return self.state_root / "sethop"
+
+    @property
+    def config_dir(self) -> Path:
+        if self.platform == "windows":
+            base = self.appdata or (self.home / "AppData" / "Roaming")
+            return base / "sethop"
+        if self.xdg_config_home is not None:
+            return self.xdg_config_home / "sethop"
+        return self.home / ".config" / "sethop"
+
+    @property
+    def config_file(self) -> Path:
+        if self.config_override is not None:
+            return self.config_override
+        return self.config_dir / "config.toml"
+
+    @property
+    def history_file(self) -> Path:
+        return self.state_dir / "history.jsonl"
+
+    @property
+    def collector_state_file(self) -> Path:
+        return self.state_dir / "state.json"
+
+    @property
+    def writer_lock_file(self) -> Path:
+        return self.state_dir / "writer.lock"
+
+    @property
+    def install_log_file(self) -> Path:
+        return self.state_dir / "install.log"
+
+    @property
+    def opencode_log_dir(self) -> Path:
+        if self.platform == "windows":
+            assert self.local_appdata is not None
+            return self.local_appdata / "openhop" / "logs"
+        return self.home / ".local" / "share" / "opencode" / "log"
 
     @property
     def dashboard_state_dir(self) -> Path:
