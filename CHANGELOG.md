@@ -2,6 +2,11 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.6.2] - 2026-12-29
+
+### Fixed
+- Fixed `AttributeError: 'Collector' object has no attribute 'rotation_count'` when migrating a legacy `sethop-dash/state.json` on first run (moved `self._persist_state()` after attribute initialization in `Collector.__init__`).
+
 ## [1.6.1] - 2026-12-29
 
 ### Added

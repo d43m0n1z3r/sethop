@@ -263,8 +263,6 @@ class Collector:
             writable=not self.read_only,
             clock=self._wall_clock,
         )
-        if migrated and not self.read_only:
-            self._persist_state()
 
         # Caches
         self._cached_paths: Optional[ResolvedPaths] = None
@@ -314,6 +312,9 @@ class Collector:
         self.last_snapshot: Optional[Snapshot] = None
 
         self._closed = False
+
+        if migrated and not self.read_only:
+            self._persist_state()
 
     # ------------------------------------------------------------------ caching
     def _paths_cache_key(self) -> Tuple[Any, ...]:

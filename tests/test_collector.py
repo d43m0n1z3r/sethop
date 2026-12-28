@@ -182,6 +182,23 @@ class CollectorTests(unittest.TestCase):
                 self.assertFalse(hops[0]["data"]["ok"])
                 self.assertTrue(hops[1]["data"]["ok"])
 
+    def test_legacy_dashboard_state_migration_on_collector_init(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            paths, env, _ = self._setup_fake_install(root)
+            paths.dashboard_state_file.parent.mkdir(parents=True, exist_ok=True)
+            paths.dashboard_state_file.write_text(
+                json.dumps({"rotation_count": 152, "last_hop_ts": "06:55:51"}),
+                encoding="utf-8",
+            )
+            cfg = load_config(paths=paths, env=env)
+            with Collector(paths=paths, config=cfg, env=env) as collector:
+                self.assertEqual(collector.rotation_count, 152)
+                self.assertEqual(collector.last_hop_ts, "06:55:51")
+            saved = json.loads(paths.collector_state_file.read_text(encoding="utf-8"))
+            self.assertTrue(saved["migrated_legacy_dashboard"])
+            self.assertEqual(saved["rotation_count"], 152)
+
 
 if __name__ == "__main__":
     unittest.main()
