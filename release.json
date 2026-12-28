@@ -1,0 +1,36 @@
+{
+  "files": {
+    "dashboard/dashboard.py": "4dc075a8d14cad4d625f8fbfa7dcff3ce307ac4bcc2c677b4efba87b8d2e291c",
+    "installers/toggle.ps1": "90bb75b1f2575ff647ce972ea2c7f46f525e70cb35ac016b27e0b030c887c5d1",
+    "installers/toggle.sh": "7509c69ed9ad3083560a7a7680d856410d3626a3972f7c3ee7d6b79e39989357",
+    "installers/uninstall.ps1": "065d3ca01fb6e9ed14a8ae974f624af443c336533c39dffd13ffc61034df3a86",
+    "installers/uninstall.sh": "394dee35054ff0095437a9ac7d8300424a6d51675b8521c922f80a87072b83f0",
+    "sethop/__init__.py": "660525381c65eafdf43f2e94592787350ddcb44ee776e425090b3af481d0fbda",
+    "sethop/__main__.py": "e34737246c4338a78411d7cac39a3a03c13fae12bd7c5bfc01896677e9e0b5c2",
+    "sethop/cli.py": "e7d59abe1fdad1daa1c5c8cdd9574ba5f03bc1e4cec9f989810aa3b5d93a5d82",
+    "sethop/core.py": "039155d6c2946f7b426c04eda39797e71f6861634a0f63419e25cd14a3af12ed",
+    "sethop/install.py": "530bd7a0347b81ee1edf1472e7f141c789efd6c984c33ecbd62ba445405bf907",
+    "sethop/integrity.py": "4081ee9b0170b2d7b233789e95e18d242748d1289c374b10f935ce61d038ea88",
+    "sethop/manifest.py": "f5675baacee77794281c2a71de4c61634d40b3b76ed377fb34be8a641d90efa7",
+    "sethop/paths.py": "575f6b79f13e11d71d90bdb9298fc58d2c726123d2c5b11dc5cfb0833a3a097c",
+    "sethop/uninstall.py": "86091a937cbca6bc60bb09bcbc037cee36a0cc19d14c8ab29e8bfe11958e6d0d",
+    "sethop/util.py": "f4b647022ba194543e437b82a8664f0dba4eaf808e05a597476556489644e0be"
+  },
+  "schema": 1,
+  "upstream": {
+    "openhop": {
+      "source": {
+        "sha256": "b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a",
+        "url": "https://openhop.cfd/download/openhop-source-e796fe9.zip",
+        "version": "e796fe9"
+      },
+      "version": "e796fe9",
+      "windows_exe": {
+        "sha256": "65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a",
+        "url": "https://openhop.cfd/download/openhop.exe",
+        "version": "4.1.4"
+      }
+    }
+  },
+  "version": "1.0.0"
+}

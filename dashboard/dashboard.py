@@ -378,6 +378,7 @@ QUICK_ACTIONS: List[QuickAction] = [
     QuickAction("t", "Toggle", "action_toggle"),
     QuickAction("c", "Connect", "action_connect"),
     QuickAction("s", "Disconnect", "action_disconnect"),
+    QuickAction("f", "Fix proxy", "action_fix_proxy"),
     QuickAction("1", "Start svc", "action_start_services"),
     QuickAction("0", "Stop svc", "action_stop_services"),
     QuickAction("r", "Refresh", "action_refresh"),
@@ -428,6 +429,8 @@ class Dashboard:
         self.mode_detail = ""
         self.warp_status = "unknown"
         self.warp_detail = ""
+        self.warp_mode = ""
+        self.warp_protocol = ""
         self.egress_ip = ""
         self.egress_meta = ""
         self.egress_latency_ms: Optional[int] = None
@@ -440,6 +443,8 @@ class Dashboard:
 
         # Telemetry & Quota
         self.rotation_count = 0
+        self.guard_hops: Optional[int] = None
+        self.guard_burnt_count = 0
         self.last_hop_ts: Optional[str] = None
         self.quota_hit_count = 0
         self.last_quota_hit: Optional[str] = None
@@ -447,6 +452,7 @@ class Dashboard:
         self.last_seen_quota_line: Optional[str] = None
         self.opencode_log_file: Optional[Path] = None
         self.log_tail_lines: List[str] = []
+        self.guard_state_file = Path.home() / ".local" / "share" / "opencode-unlimited" / "guard" / "state.json"
 
         # Paths (resolved dynamically)
         self.warp_cli: Optional[Path] = None
@@ -689,22 +695,39 @@ class Dashboard:
         except (urllib.error.URLError, TimeoutError, OSError):
             return "", "", None
 
+    def _warp_cmd(
+        self,
+        *args: str,
+        timeout: float = 4.0,
+    ) -> Tuple[Optional[int], str, str, Optional[str]]:
+        """Run warp-cli with --accept-tos, falling back cleanly if unsupported."""
+        if not self.warp_cli:
+            return None, "", "", "warp-cli not found"
+        rc, out, err_out, run_err = run_cmd([str(self.warp_cli), "--accept-tos", *args], timeout=timeout)
+        if rc not in (0, None) and any(tok in (err_out or "").lower() for tok in ("unexpected argument", "unrecognized")):
+            return run_cmd([str(self.warp_cli), *args], timeout=timeout)
+        return rc, out, err_out, run_err
+
     def check_warp_status(self, force_egress: bool = False) -> None:
         if not self.warp_cli or not self.warp_cli.exists():
             with self.lock:
                 self.warp_status = "not_installed"
                 self.warp_detail = "warp-cli not found"
+                self.warp_mode = ""
+                self.warp_protocol = ""
                 self.egress_ip = ""
                 self.egress_meta = ""
                 self.egress_latency_ms = None
                 self.connected_since = None
             return
 
-        rc, out, err_out, run_err = run_cmd([str(self.warp_cli), "status"], timeout=4.0)
+        rc, out, err_out, run_err = self._warp_cmd("status", timeout=4.0)
         if run_err:
             with self.lock:
                 self.warp_status = "error"
                 self.warp_detail = run_err
+                self.warp_mode = ""
+                self.warp_protocol = ""
                 self.egress_ip = ""
                 self.egress_meta = ""
                 self.egress_latency_ms = None
@@ -754,6 +777,19 @@ class Dashboard:
             status = "unknown"
             detail = first_line or "unrecognized status"
 
+        # Query WARP mode & protocol whenever the daemon is reachable
+        warp_mode = ""
+        warp_protocol = ""
+        if status != "daemon_down":
+            s_rc, s_out, _, s_err = self._warp_cmd("settings", timeout=4.0)
+            if not s_err and s_rc == 0 and s_out:
+                m_mode = re.search(r"Mode:\s*(\S+)", s_out, re.IGNORECASE)
+                if m_mode:
+                    warp_mode = m_mode.group(1).strip().lower()
+                m_proto = re.search(r"WARP tunnel protocol:\s*(\S+)", s_out, re.IGNORECASE)
+                if m_proto:
+                    warp_protocol = m_proto.group(1).strip().lower()
+
         # When warp-cli is blocked on ToS prompt, verify live WARP tunnel via proxy trace
         now = time.monotonic()
         probed_already = False
@@ -775,6 +811,8 @@ class Dashboard:
         with self.lock:
             self.warp_status = status
             self.warp_detail = detail
+            self.warp_mode = warp_mode
+            self.warp_protocol = warp_protocol
             if status == "connected":
                 if self.connected_since is None:
                     self.connected_since = time.monotonic()
@@ -999,6 +1037,25 @@ class Dashboard:
         if last_raw and prev_seen is not None and last_raw != prev_seen:
             self.add_activity("warn", f"Quota hit detected: {(last_hit or last_raw)[:60]}")
 
+    def check_guard_state(self) -> None:
+        if self.platform == "windows":
+            return
+        try:
+            if not self.guard_state_file.exists():
+                return
+            data = json.loads(self.guard_state_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            hops = data.get("hops")
+            blacklist = data.get("blacklist")
+            with self.lock:
+                if isinstance(hops, int) and hops >= 0:
+                    self.guard_hops = hops
+                if isinstance(blacklist, list):
+                    self.guard_burnt_count = len([x for x in blacklist if x])
+        except (OSError, ValueError, TypeError):
+            pass
+
     def refresh(self, force_egress: bool = False) -> None:
         t0 = time.monotonic()
         with self.lock:
@@ -1016,6 +1073,7 @@ class Dashboard:
                 self.mode_detail = mode_detail
                 self.services = services
             self.check_warp_status(force_egress=force_egress)
+            self.check_guard_state()
             self.check_quota_hits()
         finally:
             elapsed_ms = int((time.monotonic() - t0) * 1000)
@@ -1177,10 +1235,9 @@ class Dashboard:
             return
 
         def task() -> None:
-            argv = [str(self.warp_cli), "connect"]
             t0 = time.monotonic()
-            rc, out, err, run_err = run_cmd(argv, timeout=20.0)
-            self._record_command("WARP connect", " ".join(argv), rc, out, err, run_err, time.monotonic() - t0)
+            rc, out, err, run_err = self._warp_cmd("connect", timeout=20.0)
+            self._record_command("WARP connect", f"{self.warp_cli} --accept-tos connect", rc, out, err, run_err, time.monotonic() - t0)
             if rc == 0:
                 self.add_activity("ok", "WARP connect requested")
                 self.set_status("WARP connect requested", "ok", 4.0)
@@ -1201,10 +1258,9 @@ class Dashboard:
             return
 
         def task() -> None:
-            argv = [str(self.warp_cli), "disconnect"]
             t0 = time.monotonic()
-            rc, out, err, run_err = run_cmd(argv, timeout=20.0)
-            self._record_command("WARP disconnect", " ".join(argv), rc, out, err, run_err, time.monotonic() - t0)
+            rc, out, err, run_err = self._warp_cmd("disconnect", timeout=20.0)
+            self._record_command("WARP disconnect", f"{self.warp_cli} --accept-tos disconnect", rc, out, err, run_err, time.monotonic() - t0)
             if rc == 0:
                 with self.lock:
                     self.egress_ip = ""
@@ -1220,6 +1276,81 @@ class Dashboard:
             self.refresh(force_egress=False)
 
         self._run_action_async("Disconnecting WARP", task)
+
+    def action_fix_proxy(self) -> None:
+        if not self.warp_cli or not self.warp_cli.exists():
+            self.add_activity("error", "warp-cli not installed")
+            self.set_status("warp-cli not installed", "error", 5.0)
+            return
+
+        def task() -> None:
+            t0 = time.monotonic()
+            logs: List[str] = []
+            errors = 0
+
+            if self.platform == "linux":
+                rc, out, err, run_err = run_cmd(
+                    ["systemctl", "--user", "stop", "warp-taskbar.service"],
+                    timeout=5.0,
+                )
+                if rc == 0:
+                    logs.append("warp-taskbar.service: stopped")
+                else:
+                    detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                    logs.append(f"warp-taskbar.service: skipped ({detail})")
+
+            for label, args, timeout in (
+                ("protocol MASQUE", ("tunnel", "protocol", "set", "MASQUE"), 10.0),
+                ("mode proxy", ("mode", "proxy"), 10.0),
+                (f"proxy port {self.PROXY_PORT}", ("proxy", "port", str(self.PROXY_PORT)), 10.0),
+                ("connect", ("connect",), 15.0),
+            ):
+                rc, out, err, run_err = self._warp_cmd(*args, timeout=timeout)
+                if rc == 0:
+                    logs.append(f"{label}: ok")
+                else:
+                    errors += 1
+                    detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                    logs.append(f"{label}: failed ({detail})")
+
+            listening = False
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if self.check_proxy_port():
+                    listening = True
+                    break
+                time.sleep(0.5)
+
+            if listening:
+                logs.append(f"port {self.PROXY_PORT}: listening")
+            else:
+                errors += 1
+                logs.append(f"port {self.PROXY_PORT}: not listening after 10s")
+
+            self._record_command(
+                "Fix WARP proxy",
+                f"warp-cli MASQUE + proxy :{self.PROXY_PORT}",
+                0 if errors == 0 else 1,
+                "\n".join(logs),
+                "",
+                None,
+                time.monotonic() - t0,
+            )
+            with self.lock:
+                self.last_egress_check = 0.0
+            if errors == 0:
+                self.add_activity("ok", f"WARP proxy fixed (MASQUE, :{self.PROXY_PORT} listening)")
+                self.set_status(f"WARP proxy ready on :{self.PROXY_PORT}", "ok", 5.0)
+            else:
+                self.add_activity("error", f"Fix proxy failed — {logs[-1]}")
+                self.set_status("Fix proxy failed — press [o] for details", "error", 7.0)
+                with self.lock:
+                    self.view = "output"
+                    self.scroll_offset = 0
+                    self._needs_full_clear = True
+            self.refresh(force_egress=True)
+
+        self._run_action_async(f"Fixing WARP proxy (:{self.PROXY_PORT})", task)
 
     def action_start_services(self) -> None:
         def task() -> None:
@@ -1469,7 +1600,12 @@ class Dashboard:
         if self.proxy_open is True:
             proxy_str = style(f"● :{self.PROXY_PORT} listening", "ok")
         elif self.proxy_open is False:
-            proxy_str = style(f"○ :{self.PROXY_PORT} closed", "fg_muted")
+            if self.mode == "unlimited" and self.warp_mode == "warp":
+                proxy_str = style(f"✕ :{self.PROXY_PORT} closed (mode=warp · [f] fix)", "err")
+            elif self.mode == "unlimited" and self.warp_protocol == "wireguard":
+                proxy_str = style(f"✕ :{self.PROXY_PORT} closed (wireguard · [f] fix)", "err")
+            else:
+                proxy_str = style(f"○ :{self.PROXY_PORT} closed", "fg_muted")
         else:
             proxy_str = style("—", "fg_muted")
 
@@ -1514,8 +1650,8 @@ class Dashboard:
                     line += style(truncate_ansi(svc.note, note_w), "fg_muted")
                 body.append(line)
 
-        # Add mode / shim row aligned to same grid
-        if body:
+        # Add mode / shim row aligned to same grid (omit blank spacer if tight height=6)
+        if body and (height is None or height >= 7):
             body.append("")
         mode_lbl = pad_ansi(style("Mode", "fg_sec"), lbl_w)
         if self.mode == "unlimited":
@@ -1539,8 +1675,10 @@ class Dashboard:
         inner = width - 4
         # 3 clean tabular stats row (no decorative progress bars)
         col_w = max(12, inner // 3)
+        rot_total = max(self.rotation_count, self.guard_hops or 0)
+        rot_str = f"{rot_total} ({self.guard_burnt_count} burnt)" if self.guard_burnt_count > 0 else str(rot_total)
         stats_line = (
-            pad_ansi(style("Rotations ", "fg_sec") + style(str(self.rotation_count), "fg_bright", "bold"), col_w)
+            pad_ansi(style("Rotations ", "fg_sec") + style(rot_str, "fg_bright", "bold"), col_w)
             + pad_ansi(
                 style("Quota hits ", "fg_sec")
                 + style(str(self.quota_hit_count), "warn" if self.quota_hit_count > 0 else "fg_bright", "bold"),
@@ -1667,6 +1805,9 @@ class Dashboard:
             lines.append("")
 
         panel_h = 7  # 5 body lines + 2 borders (exact equal height)
+        action_bar, action_spans = self._render_action_bar(width)
+        footer_len = len(action_bar) + 2
+
         if two_col:
             gap = 2
             left_w = (width - gap) // 2
@@ -1675,10 +1816,11 @@ class Dashboard:
             right = self._render_services_panel(right_w, panel_h)
             lines.extend(join_columns(left, right, left_w, right_w, gap=gap))
         else:
+            svc_h = 6 if (len(action_bar) > 3 and height <= 27) else panel_h
             lines.extend(self._render_warp_panel(width, panel_h))
             if not compact:
                 lines.append("")
-            lines.extend(self._render_services_panel(width, panel_h))
+            lines.extend(self._render_services_panel(width, svc_h))
 
         if not compact:
             lines.append("")
@@ -1687,9 +1829,6 @@ class Dashboard:
         lines.extend(tel_box)
         for r in range(tel_start_row, tel_start_row + len(tel_box)):
             self.hit_boxes.append(HitBox(r, 1, width, "open_opencode_logs"))
-
-        action_bar, action_spans = self._render_action_bar(width)
-        footer_len = len(action_bar) + 2
 
         # Exact vertical budget so action bar + divider + status line are NEVER clipped
         spacer_before_activity = 0 if compact else 1
@@ -1825,6 +1964,7 @@ class Dashboard:
             ("d", "Doctor — run health check and inspect output"),
             ("t", "Toggle — switch between unlimited and account mode"),
             ("c / s", "Connect / disconnect Cloudflare WARP"),
+            ("f", "Fix proxy — stop warp-taskbar & switch WARP to MASQUE proxy :40000"),
             ("1 / 0", "Start / stop openhop background services"),
             ("r", "Refresh all status checks and egress IP"),
             ("p", "Pause / resume auto-refresh timer"),
@@ -2010,6 +2150,7 @@ class Dashboard:
             "t": self.action_toggle,
             "c": self.action_connect,
             "s": self.action_disconnect,
+            "f": self.action_fix_proxy,
             "1": self.action_start_services,
             "0": self.action_stop_services,
             "r": self.action_refresh,

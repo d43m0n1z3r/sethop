@@ -10,11 +10,13 @@ Complete documentation for the openhop automated setup project.
 2. [Architecture](#architecture)
 3. [Installation Details](#installation-details)
 4. [Mode Switching](#mode-switching)
-5. [Configuration](#configuration)
-6. [Troubleshooting Guide](#troubleshooting-guide)
-7. [Development](#development)
-8. [Security Considerations](#security-considerations)
-9. [Contributing](#contributing)
+5. [Uninstall & Rollback](#uninstall--rollback)
+6. [Updates, Versioning & Integrity](#updates-versioning--integrity)
+7. [Configuration](#configuration)
+8. [Troubleshooting Guide](#troubleshooting-guide)
+9. [Development](#development)
+10. [Security Considerations](#security-considerations)
+11. [Contributing](#contributing)
 
 ---
 
@@ -43,12 +45,14 @@ This project automates all of that with:
 ### Key Features
 
 - ✅ Cross-platform support (Windows, Linux, macOS)
-- ✅ One-line installation
+- ✅ One-line installation with fail-closed SHA-256 verification
 - ✅ Automatic WARP setup
-- ✅ Mode switching (unlimited/account)
+- ✅ Mode switching (`unlimited` / `account`) via unified `sethop` CLI
 - ✅ Systemd/launchd service management
-- ✅ Animated installation experience
-- ✅ Comprehensive error handling
+- ✅ Narrowed, wildcard-free sudoers allow-list validated with `visudo -cf`
+- ✅ Manifest-driven install, verification, updates, and rollback/uninstall
+- ✅ Single-source-of-truth Python core (`sethop/`) shared by installers and wrappers
+- ✅ Isolated automated test suite and GitHub Actions CI
 - ✅ MIT licensed
 
 ---
@@ -60,22 +64,43 @@ This project automates all of that with:
 ```
 User runs installer
     ↓
+Pin-check & stage release tree (release.json hash + per-file SHA-256)
+    ↓
 Detect platform (Windows/Linux/macOS)
     ↓
 Check prerequisites
     ↓
-Install Cloudflare WARP
+Install Cloudflare WARP (routing modes)
     ↓
-Download openhop
+Download & verify openhop (pinned SHA-256)
+    ↓
+Install verified sethop core/CLI/dashboard via `python3 -m sethop install-files`
     ↓
 Run openhop installer
     ↓
-Configure services (systemd/launchd)
+Configure narrowed sudoers (POSIX) & services (systemd/launchd/Windows)
     ↓
-Verify installation
+Record manifest (files, hashes, backups, directories) & verify
     ↓
 Display success message
 ```
+
+### Shared Python Core (`sethop/`)
+
+All automation logic lives in the stdlib-only `sethop` package, invoked as `python3 -m sethop` and installed as `sethop`:
+
+| Module | Responsibility |
+|---|---|
+| `cli.py` | Subcommands: `status`, `version`, `verify`, `toggle`, `update`, `uninstall`, `sudoers`, `install-files`, manifest helpers, `detect-mode` |
+| `install.py` | Verified file installation, manifest recording, install verification, atomic update flow |
+| `uninstall.py` | Manifest-driven rollback, verified `opencode` restore, ownership-checked sudoers cleanup, discovery fallback |
+| `core.py` | Mode detection, lane shim install/restore, narrowed sudoers generation/validation, launchd helpers |
+| `integrity.py` | SHA-256 helpers, release schema validation (safe paths, 64-hex digests), verified download |
+| `manifest.py` | Install manifest load/save/update and backup/dir/sudoers records |
+| `paths.py` | Platform-specific path resolution (`HOME`, `XDG_STATE_HOME`, `LOCALAPPDATA`, `SETHOP_ETC_DIR` override) |
+| `util.py` | Atomic writes, symlink replacement, version comparison, command runners, output helpers |
+
+Installers and toggle/uninstall scripts are thin entry points that delegate to this core instead of duplicating logic. `release.json` is the versioned file manifest consumed by installers and `sethop update`; `scripts/generate_release.py` regenerates it and embeds its SHA-256 pin into `installers/install.sh` and `installers/install.ps1`.
 
 ### Platform-Specific Components
 
@@ -84,7 +109,10 @@ Display success message
 | Component | Technology | Location |
 |---|---|---|
 | Installer | PowerShell | `install.ps1` |
-| Toggle | PowerShell | `toggle.ps1` |
+| Toggle | PowerShell wrapper → Python core | `toggle.ps1` |
+| Uninstaller | PowerShell wrapper → Python core | `uninstall.ps1` |
+| CLI / core | Python | `%LOCALAPPDATA%\sethop\sethop\`, `sethop.cmd` |
+| Release metadata / manifest | JSON | `%LOCALAPPDATA%\sethop\{release,install-manifest}.json` |
 | WARP | MSI installer | `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\` |
 | openhop | Executable | `%LOCALAPPDATA%\sethop\openhop.exe` |
 | Services | Windows Services | `warp-svc`, `openhop background` |
@@ -95,10 +123,14 @@ Display success message
 | Component | Technology | Location |
 |---|---|---|
 | Installer | Bash | `install.sh` |
-| Toggle | Bash | `toggle.sh` |
+| Toggle | Bash wrapper → Python core | `toggle.sh` |
+| Uninstaller | Bash wrapper → Python core | `uninstall.sh` |
+| CLI / core | Python | `~/.local/bin/sethop`, `~/.local/share/sethop/sethop/` |
+| Release metadata / manifest | JSON | `~/.local/share/sethop/release.json`, `~/.local/state/sethop/install-manifest.json` |
 | WARP | Package (apt/dnf/pacman) | `/usr/bin/warp-cli` |
 | openhop | Source | `~/.local/share/opencode-unlimited/` |
 | Services | systemd | `/etc/systemd/system/opencode-unlimited-keeper.service` |
+| Sudoers | Narrow allow-list `0440` | `/etc/sudoers.d/opencode-unlimited` |
 | Lane Shim | Wrapper script | `~/.local/bin/opencode` |
 | Configuration | JSON | `~/.local/share/opencode-unlimited/config.json` |
 
@@ -107,7 +139,10 @@ Display success message
 | Component | Technology | Location |
 |---|---|---|
 | Installer | Bash | `install.sh` |
-| Toggle | Bash | `toggle.sh` |
+| Toggle | Bash wrapper → Python core | `toggle.sh` |
+| Uninstaller | Bash wrapper → Python core | `uninstall.sh` |
+| CLI / core | Python | `~/.local/bin/sethop`, `~/.local/share/sethop/sethop/` |
+| Release metadata / manifest | JSON | `~/.local/share/sethop/release.json`, `~/.local/state/sethop/install-manifest.json` |
 | WARP | Homebrew cask | `/usr/local/bin/warp-cli` |
 | openhop | Source | `~/.local/share/opencode-unlimited/` |
 | Services | launchd | `~/Library/LaunchAgents/opencode-unlimited.plist` |
@@ -180,15 +215,16 @@ OpenCode runs with:
 ### Windows Installation Flow
 
 1. **Privilege Check**
-   - Verify running as Administrator
-   - Exit if not admin
+   - Verify running as Administrator for routing installs; `-Account` / `-NoWarp` work without admin
+   - Exit if not elevated when routing is requested
 
 2. **Prerequisites Check**
    - Windows 10/11 (64-bit)
-   - curl available
+   - Python 3.8+ found (`python`, `python3`, or `py -3`)
+   - Verify local or downloaded release tree against pinned `$SethopReleaseJsonSha256`
 
-3. **Account Mode Check**
-   - If `-Account` flag: skip routing, exit
+3. **Account / No-Warp Check**
+   - If `-Account` or `-NoWarp`: skip WARP/openhop, install verified sethop files and exit
 
 4. **WARP Installation**
    - Check if already installed
@@ -197,24 +233,24 @@ OpenCode runs with:
    - Cleanup installer
 
 5. **openhop Download**
-   - Check if already downloaded
-   - Download from openhop.cfd
-   - Save to `%LOCALAPPDATA%\sethop\`
+   - Check existing `openhop.exe` against pinned SHA-256 (or `-OpenhopSha256` override)
+   - Download from openhop.cfd to a temp path, verify SHA-256, then move into place
+   - On mismatch delete temp file and abort before install
 
-6. **First-Time Setup**
-   - Launch openhop.exe
-   - User completes setup wizard
-   - Accept WARP terms
-   - Configure OpenCode
+6. **sethop File Installation**
+   - Run `python -m sethop install-files --source <verified-release> --mode <mode>`
+   - Write manifest at `%LOCALAPPDATA%\sethop\install-manifest.json`
+   - Add `%LOCALAPPDATA%\sethop` to user PATH if absent
 
-7. **Verification**
-   - Check WARP installation
-   - Check openhop.exe exists
-   - Create desktop shortcut
+7. **First-Time Setup**
+   - Launch `openhop.exe --tray`
+   - User completes setup wizard and accepts WARP terms
+   - Create/record desktop shortcut
 
-8. **Success Message**
-   - Display ASCII art box
-   - Show next steps
+8. **Verification**
+   - Run `python -m sethop verify` against the manifest
+   - Check WARP CLI and `openhop.exe` presence
+   - Display next steps
 
 ### Linux Installation Flow
 
@@ -223,52 +259,44 @@ OpenCode runs with:
    - Exit if root
 
 2. **Prerequisites Check**
-   - systemd available
-   - python3 available
-   - curl available
-   - /dev/net/tun exists
+   - python3, curl, systemd available
+   - `/dev/net/tun` exists when routing is enabled
+   - Package manager detected (apt/dnf/pacman/zypper) or Homebrew on macOS
 
-3. **Distro Detection**
-   - Detect package manager (apt/dnf/pacman/zypper/brew)
-   - Handle macOS detection
+3. **Account / No-Warp Check**
+   - If `--account` or `--no-warp`: install verified sethop files in selected mode and exit
 
-4. **Account Mode Check**
-   - If `--account` flag: skip routing, exit
-
-5. **WARP Installation**
+4. **WARP Installation**
    - Check if already installed
-   - Add Cloudflare repository (Linux)
-   - Install via package manager
+   - Add Cloudflare repository (Linux) and install via package manager
    - Or install via Homebrew (macOS)
 
-6. **openhop Download**
-   - Check if already downloaded
-   - Download from openhop.cfd
-   - Extract to `~/.local/share/sethop/`
+5. **openhop Download**
+   - Check `~/.local/share/sethop/openhop-e796fe9`; otherwise download pinned zip
+   - Verify archive SHA-256 against pinned value (or explicit `--openhop-sha256` / `--allow-unverified-openhop`)
+   - Extract to `~/.local/share/sethop/` and record the extracted directory in the manifest
+
+6. **sethop File Installation**
+   - Stage local source tree (verify installer's `release.json` pin) or download release tree over network
+   - Run `python3 -m sethop install-files --source <staged> --mode <mode>`
+   - Installs core, CLI launcher, dashboard launcher, wrappers, release copy, and manifest at `~/.local/state/sethop/install-manifest.json`
 
 7. **Run openhop Installer**
-   - Execute `bash install.sh` in openhop source
-   - Configure WARP
-   - Setup systemd services
-   - Install lane shim
+   - Execute upstream `bash install.sh` from the verified source directory
+   - Configure WARP and systemd/launchd services
+   - Install upstream lane shim; record any `real-opencode` / `opencode.bak` backup with its SHA-256
 
-8. **Sudoers Configuration**
-   - Create `/etc/sudoers.d/opencode-unlimited`
-   - Allow passwordless keeper restart
+8. **Narrowed Sudoers Configuration (Linux)**
+   - `sethop sudoers --write --user <user>` generates the exact allow-list (no wildcard args)
+   - Validate temp file with `visudo -cf`, install atomically via `sudo install -m 0440`, record path + hash in manifest
 
 9. **Service Restart**
-   - Restart keeper service
-   - Restart guard service
+   - Restart keeper and guard services; disable conflicting `warp-taskbar.service` if present
 
 10. **Verification**
-    - Check warp-cli exists
-    - Check services running
-    - Check egress IP
-    - Check lane shim
-
-11. **Success Message**
-    - Display ASCII art box
-    - Show next steps
+    - `sethop verify` checks all manifest files
+    - Check warp-cli, services, lane shim, and WARP egress
+    - Display next steps
 
 ### macOS Installation Flow
 
@@ -283,9 +311,12 @@ Similar to Linux, with these differences:
 
 3. **Services**
    - Use launchd instead of systemd
-   - Create `~/Library/LaunchAgents/opencode-unlimited.plist`
+   - Use `~/Library/LaunchAgents/opencode-unlimited.plist` via `core.launchd_*` helpers (modern `bootstrap`/`bootout` with legacy fallback)
 
-4. **Verification**
+4. **Sudoers**
+   - Linux-only; macOS uses launchd and does not install a sudoers rule
+
+5. **Verification**
    - Check launchd agents instead of systemd
 
 ---
@@ -307,17 +338,19 @@ Similar to Linux, with these differences:
    - If not, download and install
 
 3. **Configure Sudoers**
-   - Create passwordless sudo entry for keeper restart
+   - If missing, install the narrowed exact allow-list via `sethop sudoers --write` (validated with `visudo -cf`)
+   - Hash is recorded in the install manifest
 
 4. **Start Services**
-   - Linux: `systemctl restart opencode-unlimited-keeper`
-   - Linux: `systemctl --user restart opencode-unlimited-guard`
-   - macOS: `launchctl load opencode-unlimited.plist`
-   - Windows: Start openhop.exe
+   - Linux: `systemctl restart opencode-unlimited-keeper.service`
+   - Linux: `systemctl --user restart opencode-unlimited-guard.service`
+   - macOS: `launchctl bootstrap gui/<uid> opencode-unlimited.plist` (legacy fallback)
+   - Windows: Start openhop.exe --tray
 
 5. **Enable Lane Shim**
-   - Restore/openhop lane shim to `~/.local/bin/opencode`
-   - Set executable permissions
+   - Back up a pre-existing real `~/.local/bin/opencode` once and record its SHA-256
+   - Install the lane shim to `~/.local/bin/opencode` with executable permissions
+   - Preserve a prior symlink target as `OUC_REAL_BIN` if applicable
 
 **Result:** OpenCode automatically hops to fresh IPs when quota is hit
 
@@ -334,9 +367,10 @@ Similar to Linux, with these differences:
    - Windows: Stop openhop.exe process
 
 2. **Restore Original opencode**
-   - Remove lane shim from `~/.local/bin/opencode`
-   - Restore original binary from backup
-   - Or symlink to `~/.opencode/bin/opencode`
+   - Restore from the manifest-recorded backup only if its SHA-256 matches the install-time hash
+   - Or symlink to `~/.opencode/bin/opencode` when no backup exists
+   - If the backup was tampered with, refuse and leave the shim unchanged
+   - Remove lane shim from `~/.local/bin/opencode` only if neither restore path applies
 
 3. **WARP Remains Installed**
    - Keep WARP for quick switch back
@@ -349,16 +383,125 @@ Similar to Linux, with these differences:
 #### Linux / macOS
 
 ```bash
-./toggle.sh unlimited   # Enable routing
-./toggle.sh account     # Disable routing
+sethop toggle unlimited   # Enable routing
+sethop toggle account     # Disable routing
+sethop toggle status      # Print detected mode
+
+# Repo wrappers delegate to the same core:
+./installers/toggle.sh unlimited
+./installers/toggle.sh account
+./installers/toggle.sh status
 ```
 
 #### Windows
 
 ```powershell
-.\toggle.ps1 unlimited   # Enable routing
-.\toggle.ps1 account     # Disable routing
+sethop toggle unlimited   # Enable routing
+sethop toggle account     # Disable routing
+sethop toggle status      # Print detected mode
+
+.\installers\toggle.ps1 unlimited
+.\installers\toggle.ps1 account
+.\installers\toggle.ps1 status
 ```
+
+---
+
+## Uninstall & Rollback
+
+### Install Manifest
+
+Every installation writes a JSON manifest:
+
+- POSIX: `~/.local/state/sethop/install-manifest.json` (or `$XDG_STATE_HOME/sethop/install-manifest.json`)
+- Windows: `%LOCALAPPDATA%\sethop\install-manifest.json`
+
+Recorded fields:
+
+| Field | Contents |
+|---|---|
+| `version`, `mode`, `platform`, `timestamps` | Installed sethop version, mode (`unlimited`/`account`/`no-warp`), OS, timestamps |
+| `files` | Every installed file path, kind (`package`, `dashboard`, `launcher`, wrappers, `release`, upstream exe/shortcut), SHA-256 |
+| `backups` | Original path, backup path, SHA-256 recorded at install time |
+| `created_dirs` | Every parent directory sethop created (removed only when empty) |
+| `extra_dirs` | Extracted/downloaded directories to remove on uninstall |
+| `sudoers` | Narrowed rule path and SHA-256 |
+| `upstream` | Pinned/installed openhop version |
+
+`python3 -m sethop verify` recomputes hashes for all `files` entries and reports `missing:` / `modified:` issues; `verify --json` emits `{"ok": bool, "issues": [...]}`.
+
+### Uninstall Flow
+
+`sethop uninstall` / `installers/uninstall.sh` / `installers/uninstall.ps1` performs:
+
+1. Detect current mode and print manifest or discovery-fallback status
+2. Unless `--dry-run`, require `--yes` in non-interactive shells (otherwise refuse and change nothing)
+3. **Before touching services or files on POSIX:** validate and restore `opencode` from the backup whose SHA-256 matches the manifest record; abort with nonzero status if the backup was modified or restore fails
+4. Stop/disable guard + keeper units (Linux) or unload launchd (macOS) or stop `openhop.exe` (Windows)
+5. Remove `/etc/sudoers.d/opencode-unlimited` only if it starts with `# Managed by sethop`, matches the recorded manifest hash, or carries the legacy upstream allow-list/keeper marker; leave foreign files untouched with a warning
+6. Remove recorded managed files and extracted upstream directories; preserve non-managed manifest entries and unrelated user files
+7. With `--keep-config`, retain guard/dashboard state and backups; with `--purge`, remove all sethop/openhop data directories; remove empty `created_dirs`
+8. Remove Windows desktop shortcut and user PATH entry; disconnect WARP (client remains installed)
+9. Best-effort remove firewall chains and `opencode-unlimited-{hop,doctor}` helper symlinks
+10. If no manifest existed, use a conservative discovery fallback for known sethop files only
+
+### Flags
+
+| Flag | Bash | PowerShell | Behavior |
+|---|---|---|---|
+| Preview only | `--dry-run` | `-DryRun` | Print planned actions and run no commands; report nonzero if problems detected |
+| Non-interactive | `--yes` / `-y` | `-Yes` | Skip confirmation prompt |
+| Keep user data | `--keep-config` | `-KeepConfig` | Keep guard/dashboard state and backups (extracted code still removed) |
+| Purge all data | `--purge` | `-Purge` | Remove state/config/backup directories too |
+
+`--keep-config` and `--purge` are mutually exclusive and rejected before any mutation. Examples:
+
+```bash
+sethop uninstall --dry-run
+sethop uninstall --yes
+sethop uninstall --yes --keep-config
+sethop uninstall --yes --purge
+```
+
+---
+
+## Updates, Versioning & Integrity
+
+### Versioning
+
+- Package version: `sethop.__version__ = "1.0.0"` in `sethop/__init__.py`
+- Release metadata: `release.json` (`schema: 1`, `version`, per-file SHA-256 `files`, pinned `upstream` openhop source and Windows exe metadata)
+- Pinned upstream: openhop source `e796fe9` (`https://openhop.cfd/download/openhop-source-e796fe9.zip`, SHA-256 `b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a`); Windows `openhop.exe` `4.1.4` (`https://openhop.cfd/download/openhop.exe`, SHA-256 `65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a`)
+- `scripts/generate_release.py` walks tracked files (`sethop/*.py`, `dashboard/dashboard.py`, `installers/toggle.*`, `installers/uninstall.*`), writes `release.json`, and updates installer pins
+- `scripts/generate_release.py --check` fails if `release.json` or either installer pin is stale (also enforced in tests and CI)
+
+### Installer Integrity
+
+- `installers/install.sh` pins `SETHOP_RELEASE_JSON_SHA256`; `installers/install.ps1` pins `$SethopReleaseJsonSha256`
+- Local checkouts must match the pinned `release.json`; remote installs download `release.json`, verify its pin, validate paths (no traversal), then fetch and verify every listed file before invoking `python3 -m sethop install-files`
+- `install-files` re-verifies every source file against `release.json`, checks package version matches `sethop.__version__`, and fails closed before writing on any mismatch/missing file/unsafe path
+- Openhop downloads are verified against pinned hashes; explicit overrides exist for mirrors or custom builds:
+
+| Purpose | Linux/macOS | Windows |
+|---|---|---|
+| Override openhop hash | `--openhop-sha256 <64-hex>` | `-OpenhopSha256 <64-hex>` |
+| Skip openhop hash check | `--allow-unverified-openhop` | `-AllowUnverifiedOpenhop` |
+
+- `SETHOP_RELEASE_BASE` overrides the release base URL for both installers and `sethop update` (or pass `sethop update --base-url URL`)
+
+### Self-Update
+
+`sethop update` flow:
+
+1. Download and schema-validate remote `release.json`; reject non-semver versions
+2. Compare semantic versions with the installed manifest (or `__version__` fallback); `--check` prints up-to-date/available, `--force` reinstalls the same version
+3. Select update targets for installed components (core package files, dashboard if present, wrappers if present, release copy)
+4. Download every target file and verify each SHA-256 against remote `release.json` **before** writing anything
+5. `--dry-run` stops here and reports planned replacements
+6. Atomically replace files, refresh the POSIX dashboard launcher symlink hash, prune stale package files no longer in the release, write the release copy, update manifest version/upstream/timestamp
+7. Any mismatch/network/schema error returns exit code 1 and leaves existing files and manifest version unchanged
+
+Tests use injected fetchers/mock release trees; no live network is required.
 
 ---
 
@@ -410,6 +553,14 @@ set HTTP_PROXY=http://127.0.0.1:40000
 set HTTPS_PROXY=http://127.0.0.1:40000
 set NO_PROXY=127.0.0.1,localhost,::1
 ```
+
+Release/update and test-isolation overrides:
+
+| Variable | Purpose |
+|---|---|
+| `SETHOP_RELEASE_BASE` | Base URL for `release.json` and release files in installers and `sethop update` (default: repository `raw.githubusercontent.com` main branch) |
+| `SETHOP_SHARE_DIR` | Override installed share path lookup used by toggle/uninstall wrappers |
+| `SETHOP_ETC_DIR` | Override `/etc` prefix for sudoers/system paths (custom prefixes and test isolation; production uses `/etc`) |
 
 ### WARP CLI Commands
 
@@ -509,6 +660,7 @@ The dashboard displays:
 | `d` | Doctor (run health check in scrollable viewer) |
 | `t` | Toggle mode (unlimited ↔ account, with confirmation) |
 | `c` / `s` | Connect / disconnect Cloudflare WARP |
+| `f` | Fix proxy (stop `warp-taskbar.service`, set MASQUE, switch to proxy `:40000`, reconnect) |
 | `1` / `0` | Start / stop openhop services |
 | `l` | Open scrollable Activity & OpenCode logs (`Tab` switches) |
 | `o` | View output from the last command |
@@ -669,48 +821,108 @@ pip install blessed
 
 ### Linux
 
+#### Cannot Route Anything / Port `127.0.0.1:40000` Closed (`warp-taskbar.service` & `WireGuard` Conflict)
+
+**When to use:** OpenCode fails to connect or refuses connections, `sethop-dash` shows `Proxy ✕ :40000 closed (mode=warp · [f] fix)` or `(wireguard · [f] fix)`, or `ss -tlnp | grep 40000` returns nothing.
+
+**Reason:** Two conflicts break WARP proxy mode on Linux:
+1. `warp-taskbar.service` (Cloudflare One Client tray GUI) listens for settings broadcasts and immediately overrides `Mode: WarpProxy` back to full-tunnel `Mode: Warp` (~27 ms later), closing port `40000`.
+2. Newer `cloudflare-warp` releases only support `WarpProxy` over **`MASQUE`** — if the tunnel protocol is set to `WireGuard`, `warp-svc` rejects proxy startup with `InvalidKey("Proxy mode only supports MASQUE")`.
+
+**Commands:** Press **`f`** (or click **`[f] Fix proxy`**) inside `sethop-dash`, or run:
+```bash
+systemctl --user disable --now warp-taskbar.service
+warp-cli --accept-tos tunnel protocol set MASQUE
+warp-cli --accept-tos mode proxy
+warp-cli --accept-tos proxy port 40000
+warp-cli --accept-tos connect
+```
+*(If you switch permanently to `account` mode and want the tray GUI back later: `systemctl --user enable --now warp-taskbar.service`.)*
+
+#### Verify Proxy `:40000` & Cloudflare WARP Egress
+
+**When to use:** After fixing proxy mode, after forcing an IP hop, or whenever you want to confirm OpenCode traffic is actually routing through WARP on `127.0.0.1:40000`.
+
+**Reason:** Independently checks all four layers: daemon connection state, persisted `WarpProxy` + `MASQUE` settings, open TCP listener on `:40000`, and real Cloudflare `warp=on` egress reaching `opencode.ai`.
+
+**Commands:**
+```bash
+warp-cli --accept-tos status
+warp-cli --accept-tos settings | grep -iE "Mode:|WARP tunnel protocol"
+ss -tlnp | grep 40000
+curl -fsS --max-time 8 --proxy http://127.0.0.1:40000 https://1.1.1.1/cdn-cgi/trace
+curl -fsS --max-time 8 -I --proxy http://127.0.0.1:40000 https://opencode.ai | head -n 5
+```
+
+#### Sudoers Error (`sudo: a password is required` in `doctor` or `zen-guard`)
+
+**When to use:** `opencode-unlimited-doctor` falsely reports `✗ warp not connected` or `kill-switch gone`, or `journalctl --user -u opencode-unlimited-guard` logs `a password is required` on `warp-cli` or `systemctl`.
+
+**Reason:** `doctor.sh` exclusively calls `sudo -n /usr/bin/warp-cli` and `sudo -n /usr/sbin/iptables -nL OUC_LEAKGUARD`, and `zen-guard.sh` uses `sudo -n` fallbacks for keeper restarts and WARP registration. If `/etc/sudoers.d/opencode-unlimited` only whitelists `systemctl`, those non-interactive calls fail silently.
+
+**Commands:**
+```bash
+sethop sudoers --write          # regenerate & install the narrow allow-list
+# or from a repo checkout:
+python3 -m sethop sudoers --write
+sudo visudo -cf /etc/sudoers.d/opencode-unlimited
+systemctl --user restart opencode-unlimited-guard.service
+opencode-unlimited-doctor
+```
+
+The generated file is headed `# Managed by sethop 1.0.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
+
+#### Rate Limits Persist / All Cloudflare `/64` Blocks Used Up
+
+**When to use:** `sethop-dash` shows many burnt blocks (e.g., `Rotations 25 (23 burnt)`) and new hops immediately hit the free usage limit again.
+
+**Reason:** `zen-guard` tracks exhausted IPv6 `/64` blocks in `~/.local/share/opencode-unlimited/guard/state.json` until OpenCode's daily reset (~`01:05 UTC`). After heavy daily usage, Cloudflare may hand back previously used blocks until the reset.
+
+**Commands:**
+```bash
+# Force a fresh IP rotation now
+opencode-unlimited-hop
+
+# Inspect recent guard rotation logs
+tail -n 30 ~/.local/share/opencode-unlimited/guard/guard.log
+
+# Or temporarily switch to direct account mode (and back later)
+~/.local/share/sethop/toggle.sh account
+~/.local/share/sethop/toggle.sh unlimited
+```
+
+#### WARP CLI Terms of Service Prompt
+
+**When to use:** `warp-cli status` hangs or prints `Accept Terms of Service and Privacy Policy? [y/N]`, or `sethop-dash` shows `◐ ToS required`.
+
+**Reason:** Cloudflare tracks CLI ToS acceptance separately from the GUI client, so plain `warp-cli` invocations block waiting for confirmation.
+
+**Commands:**
+```bash
+warp-cli --accept-tos status
+```
+
 #### WARP Keeps Disconnecting/Reconnecting
 
-**Normal Behavior:** When zen-guard is rotating IPs
+**When to use:** WARP flaps repeatedly even when you are not hitting quota limits.
 
-**Abnormal:** If happening constantly
+**Reason:** Brief disconnects are normal while `zen-guard` rotates IPs after a limit hit; continuous flapping usually means `zen-guard` is reacting to stale log entries or fighting `warp-taskbar.service`.
 
-**Cause:** Guard reacting to stale log entries
-
-**Solution:**
+**Commands:**
 ```bash
 opencode service restart
 ```
 
-#### Sudoers Error
-
-**Cause:** Password required for keeper restart
-
-**Solution:**
-```bash
-echo "$(id -un) ALL=(root) NOPASSWD: $(command -v systemctl) stop opencode-unlimited-keeper, $(command -v systemctl) start opencode-unlimited-keeper, $(command -v systemctl) restart opencode-unlimited-keeper" | sudo tee /etc/sudoers.d/opencode-unlimited
-sudo chmod 0440 /etc/sudoers.d/opencode-unlimited
-sudo visudo -cf /etc/sudoers.d/opencode-unlimited
-systemctl --user restart opencode-unlimited-guard.service
-```
-
 #### Services Not Running
 
-**Cause:** Installation didn't complete properly
+**When to use:** `sethop-dash` shows `guard` or `keeper` as `inactive` / `failed`, or installation did not finish starting services.
 
-**Solution:**
+**Reason:** One or both systemd units stopped, failed, or were never restarted after setup changes.
+
+**Commands:**
 ```bash
 sudo systemctl restart opencode-unlimited-keeper.service
 systemctl --user restart opencode-unlimited-guard.service
-```
-
-#### Egress Not Cloudflare
-
-**Cause:** WARP not connected or proxy not set
-
-**Solution:**
-```bash
-opencode-unlimited-doctor
 ```
 
 ### macOS
@@ -752,60 +964,98 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 
 ```
 sethop/
-├── installers/         # Installation scripts
-│   ├── install.sh      # Linux/macOS installer
-│   ├── install.ps1     # Windows installer
-│   ├── toggle.sh       # Linux/macOS mode toggle
-│   └── toggle.ps1      # Windows mode toggle
+├── installers/         # Entry points / thin wrappers
+│   ├── install.sh      # Linux/macOS verified installer
+│   ├── install.ps1     # Windows verified installer
+│   ├── toggle.sh       # Linux/macOS toggle wrapper -> python3 -m sethop toggle
+│   ├── toggle.ps1      # Windows toggle wrapper
+│   ├── uninstall.sh    # Linux/macOS uninstaller wrapper
+│   └── uninstall.ps1   # Windows uninstaller wrapper
+├── sethop/             # Shared Python core & CLI (stdlib only)
+│   ├── __init__.py     # Version + upstream pins
+│   ├── __main__.py     # python3 -m sethop entry point
+│   ├── cli.py          # Subcommands and argument parser
+│   ├── core.py         # Shim, narrowed sudoers, launchd, mode detection
+│   ├── install.py      # Verified install, manifest write, update
+│   ├── integrity.py    # SHA-256 verification, release schema validation
+│   ├── manifest.py     # Install manifest helpers
+│   ├── paths.py        # Cross-platform path resolution
+│   ├── uninstall.py    # Manifest-driven uninstall/rollback
+│   └── util.py         # Atomic writes, version compare, runners
+├── scripts/
+│   └── generate_release.py  # Writes release.json + installer pins; --check mode
+├── release.json        # Versioned file hashes + upstream pins
 ├── dashboard/          # Interactive dashboard
-│   ├── dashboard.py    # Python TUI dashboard
+│   ├── dashboard.py    # Python TUI dashboard (installed via release manifest)
 │   ├── dashboard-launcher.sh  # Linux/macOS launcher
-│   └── dashboard.bat    # Windows launcher
+│   └── dashboard.bat   # Windows launcher
+├── tests/              # Isolated unittest/pytest suite (temp HOME, mocks)
+│   ├── support.py      # Paths fixture, fake release tree, mock runners/fetchers
+│   ├── test_core.py
+│   ├── test_install.py
+│   ├── test_uninstall.py
+│   ├── test_cli.py
+│   ├── test_integrity.py
+│   ├── test_manifest.py
+│   └── test_scripts.py
+├── .github/workflows/ci.yml  # CI: Python 3.9/3.12, compile, pins, pytest, syntax
 ├── docs/               # Documentation
 │   ├── README.md       # User documentation
 │   ├── DOCUMENTATION.md # Technical documentation
 │   └── LICENSE         # MIT license
-└── .git/               # Git repository
+└── README.md
 ```
 
 ### Adding New Platforms
 
 To add support for a new platform:
 
-1. Create new installer script (e.g., `install-freebsd.sh`)
-2. Detect platform in existing installers
-3. Implement platform-specific:
-   - Package manager detection
-   - WARP installation
-   - Service management
-   - File locations
-4. Create corresponding toggle script
-5. Update README.md with platform-specific instructions
-6. Test thoroughly
+1. Add path/platform branches in `sethop/paths.py` (keep paths overridable for tests)
+2. Create an installer entry point that stages/verifies the release tree and delegates installation to `python -m sethop install-files`
+3. Implement platform-specific behavior in `sethop/core.py` / `install.py` / `uninstall.py`
+4. Add thin toggle/uninstall wrappers delegating to the shared CLI
+5. Update README.md and docs with platform-specific instructions
+6. Add isolated tests using temp directories and mocked runners; never live services
+7. Run `python3 scripts/generate_release.py` to refresh `release.json` and installer pins
 
 ### Adding New Features
 
-1. Implement in all three installers (Linux, Windows, macOS)
-2. Update toggle scripts
-3. Update documentation
-4. Test on all platforms
-5. Update version numbers
+1. Implement logic in the shared `sethop` package (not duplicated in shell scripts)
+2. Add CLI/API tests under `tests/` with temp HOME/fixtures/mocks
+3. Update docs and help text
+4. Update `sethop/__init__.py` version and any upstream pins if needed
+5. Run `python3 scripts/generate_release.py`, then all verification commands below
 
 ### Code Style
 
+**Python:**
+- Standard library only for runtime (`sethop`, installers helpers, generators)
+- Type hints with `from __future__ import annotations`
+- Atomic writes/symlinks via `sethop/util.py`; no shell interpolation of untrusted paths
+- Tests isolate `HOME`, `XDG_STATE_HOME`, `LOCALAPPDATA`, and `SETHOP_ETC_DIR` in temp dirs
+
 **Bash:**
-- Use `set -e` for error handling
-- Use functions for reusable code
-- Color output with ANSI codes
-- Progress indicators for multi-step operations
+- `set -euo pipefail` at the top
+- Delegate logic to `python3 -m sethop`; use functions for reusable code
+- Color output with ANSI codes; respect `NO_COLOR`
 
 **PowerShell:**
-- Use `ErrorActionPreference = "Stop"`
-- Use functions for reusable code
-- Color output with `Write-Host -ForegroundColor`
-- Verbose output with `Write-Verbose`
+- `ErrorActionPreference = "Stop"`
+- Delegate logic to `python -m sethop` (use `py -3` prefix when needed)
+- Use functions for reusable code; `Write-Host -ForegroundColor`
 
 ### Testing
+
+Automated tests require only Python 3.9+, bash, and pytest (PowerShell parse checks run when `pwsh` is available):
+
+```bash
+python -m compileall -q sethop scripts tests
+python scripts/generate_release.py --check
+bash -n installers/*.sh
+python -m pytest -q
+```
+
+The suite uses only temporary directories, fake release trees, mocked command runners, and injected URL fetchers. It never touches live `~/.local`, `/etc`, systemd services, running WARP/openhop processes, or requires network/GPU access. CI (`.github/workflows/ci.yml`) runs these checks on Python 3.9 and 3.12 plus a PowerShell syntax parse job.
 
 **Manual Testing Checklist:**
 
@@ -820,7 +1070,9 @@ To add support for a new platform:
 - [ ] Mode switch unlimited → account
 - [ ] Mode switch account → unlimited
 - [ ] Reinstall on top of existing
-- [ ] Uninstall on all platforms
+- [ ] `sethop update --check` / `--dry-run` / update
+- [ ] `sethop uninstall --dry-run` then full uninstall on all platforms
+- [ ] Tampered backup/sudoers mismatch aborts cleanly
 
 ---
 
@@ -840,24 +1092,27 @@ From openhop's SECURITY.md:
 ### What This Wrapper Changes
 
 - **Installs WARP:** Via official package manager or installer
-- **Downloads openhop:** From official openhop.cfd
-- **Configures sudoers:** Passwordless keeper restart
+- **Downloads verified openhop:** From official openhop.cfd with pinned SHA-256; sethop release files verified against pinned `release.json`
+- **Configures narrowed sudoers:** Exact allow-list (no wildcard args) validated with `visudo -cf`, recorded by hash in the install manifest; removed only if sethop/upstream-owned
 - **Creates services:** systemd/launchd/Windows services
-- **Modifies PATH:** Adds `~/.local/bin` (Linux/macOS)
+- **Modifies PATH:** Adds `~/.local/bin` (Linux/macOS) or user PATH entry (Windows)
+- **Records an install manifest:** Files, hashes, backups, created dirs, extracted dirs, sudoers path/hash under `~/.local/state/sethop` (`%LOCALAPPDATA%\sethop` on Windows)
 
 ### Security Best Practices
 
 1. **Verify Downloads**
-   - openhop provides SHA-256 checksums
-   - Verify against published checksums
+   - Installers pin `release.json` SHA-256 and verify every staged file before execution
+   - openhop source/exe hashes are pinned; only use `--openhop-sha256` / `-OpenhopSha256` or the unverified overrides if you trust the source/mirror
+   - Run `sethop verify` after install/update to confirm installed files match the manifest
 
 2. **Review Code**
-   - openhop is open source
-   - Review the source zip before running
+   - openhop and sethop are open source
+   - Review both source trees before running
 
 3. **Run as Non-Root**
-   - Linux installer checks for root
-   - Only runs sudo for specific commands
+   - Linux/macOS installer checks for root
+   - Only runs sudo for specific, allow-listed commands
+   - In non-interactive shells, `sethop uninstall` requires explicit `--yes`
 
 4. **Use Account Mode**
    - If you have a paid account, use account mode
@@ -869,13 +1124,14 @@ From openhop's SECURITY.md:
 
 6. **Keep Updated**
    - openhop auto-updates
-   - This wrapper may need updates
+   - Update this wrapper with `sethop update` (hashes verified before atomic replacement)
 
 ### Known Risks
 
 - **WARP Trust:** You're trusting Cloudflare with your traffic
 - **openhop Trust:** You're trusting openhop with OpenCode traffic
-- **Sudoers:** Passwordless sudo for keeper restart
+- **Sudoers:** Passwordless sudo is still powerful, but narrowed to exact allow-listed `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands (no wildcard arguments)
+- **Backup Integrity:** Uninstall refuses to restore a modified `opencode` backup; keep the manifest backup intact until you intend to uninstall
 - **System Changes:** Modifies system services and configuration
 
 ---
@@ -983,6 +1239,14 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | File | Windows | Linux | macOS |
 |---|---|---|---|
 | openhop | `%LOCALAPPDATA%\sethop\openhop.exe` | `~/.local/share/opencode-unlimited/` | `~/.local/share/opencode-unlimited/` |
+| sethop core | `%LOCALAPPDATA%\sethop\sethop\` | `~/.local/share/sethop/sethop/` | `~/.local/share/sethop/sethop/` |
+| CLI launcher | `%LOCALAPPDATA%\sethop\sethop.cmd` | `~/.local/bin/sethop` | `~/.local/bin/sethop` |
+| Dashboard | `%LOCALAPPDATA%\sethop\dashboard.py` | `~/.local/share/sethop/dashboard.py` | `~/.local/share/sethop/dashboard.py` |
+| Toggle / uninstall scripts | `%LOCALAPPDATA%\sethop\{toggle,uninstall}.ps1` | `~/.local/share/sethop/{toggle,uninstall}.sh` | `~/.local/share/sethop/{toggle,uninstall}.sh` |
+| Release metadata copy | `%LOCALAPPDATA%\sethop\release.json` | `~/.local/share/sethop/release.json` | `~/.local/share/sethop/release.json` |
+| Install manifest | `%LOCALAPPDATA%\sethop\install-manifest.json` | `~/.local/state/sethop/install-manifest.json` | `~/.local/state/sethop/install-manifest.json` |
+| Dashboard state | `%LOCALAPPDATA%\sethop\dashboard-state.json` | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` |
+| Sudoers (narrow allow-list) | — | `/etc/sudoers.d/opencode-unlimited` | — |
 | WARP | `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\` | `/usr/bin/warp-cli` | `/usr/local/bin/warp-cli` |
 | Lane shim | N/A (openhop.exe handles it) | `~/.local/bin/opencode` | `~/.local/bin/opencode` |
 | Config | `%LOCALAPPDATA%\openhop\config.json` | `~/.local/share/opencode-unlimited/config.json` | `~/.local/share/opencode-unlimited/config.json` |

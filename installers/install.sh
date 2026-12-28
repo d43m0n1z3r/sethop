@@ -12,7 +12,12 @@
 #   --account          Install without routing (for paid OpenCode accounts)
 #   --no-warp          Skip WARP and lane shim installation (still installs sethop-dash)
 #   --skip-dashboard   Skip installing sethop-dash
+#   --openhop-sha256 H Override the pinned openhop source archive SHA-256
+#   --allow-unverified-openhop  Explicitly skip openhop archive hash verification
 #   -h, --help         Show this help message
+#
+# Every sethop file and the openhop archive are SHA-256 verified against the
+# pinned release metadata (release.json) before use.
 
 set -euo pipefail
 
@@ -78,6 +83,8 @@ Options:
   --account          Install without routing (paid OpenCode accounts)
   --no-warp          Skip WARP and openhop routing setup
   --skip-dashboard   Do not install sethop-dash
+  --openhop-sha256 H Override the pinned openhop source archive SHA-256
+  --allow-unverified-openhop  Explicitly skip openhop archive hash verification
   -h, --help         Show this help and exit
 EOF
 }
@@ -86,29 +93,56 @@ EOF
 INSTALL_ROUTING=true
 INSTALL_DASHBOARD=true
 MODE_LABEL="unlimited"
+OPENHOP_SHA256_OVERRIDE=""
+ALLOW_UNVERIFIED_OPENHOP=false
 
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --account)
             INSTALL_ROUTING=false
             MODE_LABEL="account"
+            shift
             ;;
         --no-warp)
             INSTALL_ROUTING=false
             MODE_LABEL="no-warp"
+            shift
             ;;
         --skip-dashboard)
             INSTALL_DASHBOARD=false
+            shift
+            ;;
+        --openhop-sha256)
+            [ "$#" -ge 2 ] || die "--openhop-sha256 requires a 64-hex value"
+            OPENHOP_SHA256_OVERRIDE="$2"
+            shift 2
+            ;;
+        --openhop-sha256=*)
+            OPENHOP_SHA256_OVERRIDE="${1#*=}"
+            shift
+            ;;
+        --allow-unverified-openhop)
+            ALLOW_UNVERIFIED_OPENHOP=true
+            shift
             ;;
         -h|--help)
             usage
             exit 0
             ;;
         *)
-            die "Unknown option: $arg (run with --help for usage)"
+            die "Unknown option: $1 (run with --help for usage)"
             ;;
     esac
 done
+
+if [ -n "$OPENHOP_SHA256_OVERRIDE" ]; then
+    case "$OPENHOP_SHA256_OVERRIDE" in
+        *[!0-9a-fA-F]*|"")
+            die "--openhop-sha256 must be a 64-character hex SHA-256"
+            ;;
+    esac
+    [ "${#OPENHOP_SHA256_OVERRIDE}" -eq 64 ] || die "--openhop-sha256 must be a 64-character hex SHA-256"
+fi
 
 OS_NAME="$(uname -s)"
 PLATFORM="linux"
@@ -118,73 +152,141 @@ elif [ "$OS_NAME" != "Linux" ]; then
     die "Unsupported OS: $OS_NAME (expected Linux or macOS)"
 fi
 
-OPENHOP_ARCHIVE_DIR="$HOME/.local/share/sethop"
+SHARE_DIR="$HOME/.local/share/sethop"
+OPENHOP_ARCHIVE_DIR="$SHARE_DIR"
+OPENHOP_DATA_DIR="$HOME/.local/share/opencode-unlimited"
 OPENHOP_SRC_NAME="openhop-e796fe9"
 OPENHOP_ZIP_URL="https://openhop.cfd/download/openhop-source-e796fe9.zip"
-REPO_RAW_BASE="https://raw.githubusercontent.com/d43m0n1z3r/sethop/main"
-DASHBOARD_DIR="$HOME/.local/share/sethop"
+OPENHOP_ZIP_SHA256="b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a"
+REPO_RAW_BASE="${SETHOP_RELEASE_BASE:-https://raw.githubusercontent.com/d43m0n1z3r/sethop/main}"
+DASHBOARD_DIR="$SHARE_DIR"
 BIN_DIR="$HOME/.local/bin"
+SETHOP_RELEASE_JSON_SHA256="1e5e1a4b0b2192747f21ab8bf471a994fa370b784dc0dfec6bad24f2c860aa71"
+
+SOURCE_DIR=""
+TMP_PATHS=()
+cleanup() {
+    local p
+    for p in "${TMP_PATHS[@]:-}"; do
+        [ -n "$p" ] && rm -rf "$p" 2>/dev/null || true
+    done
+    return 0
+}
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- helpers
+verify_sha256() {
+    local file="$1" expected="$2" label="${3:-$1}"
+    python3 - "$file" "$expected" "$label" <<'PY'
+import hashlib, sys
+path, expected, label = sys.argv[1], sys.argv[2].strip().lower(), sys.argv[3]
+h = hashlib.sha256()
+try:
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 256), b""):
+            h.update(chunk)
+except OSError as exc:
+    sys.exit(f"cannot read {label}: {exc}")
+actual = h.hexdigest()
+if actual != expected:
+    sys.exit(f"SHA-256 mismatch for {label}: expected {expected}, got {actual}")
+PY
+}
+
+download_release_tree() {
+    local dest="$1"
+    python3 - "$REPO_RAW_BASE" "$SETHOP_RELEASE_JSON_SHA256" "$dest" <<'PY'
+import hashlib, json, pathlib, sys, urllib.request
+
+base, expected_pin, dest = sys.argv[1].rstrip("/"), sys.argv[2].strip().lower(), pathlib.Path(sys.argv[3])
+
+def fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "sethop-installer/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+    except Exception as exc:
+        sys.exit(f"download failed for {url}: {exc}")
+
+def check(data, label, expected):
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        sys.exit(f"SHA-256 mismatch for {label}: expected {expected}, got {actual}")
+
+release_bytes = fetch(f"{base}/release.json")
+check(release_bytes, "release.json", expected_pin)
+try:
+    release = json.loads(release_bytes.decode("utf-8"))
+except Exception as exc:
+    sys.exit(f"release.json is not valid JSON: {exc}")
+files = release.get("files")
+if not isinstance(files, dict) or not files:
+    sys.exit("release.json has no files map")
+(dest / "release.json").write_bytes(release_bytes)
+for rel, digest in sorted(files.items()):
+    p = pathlib.PurePosixPath(rel)
+    if p.is_absolute() or ".." in p.parts:
+        sys.exit(f"unsafe path in release.json: {rel!r}")
+    data = fetch(f"{base}/{rel}")
+    check(data, rel, str(digest).strip().lower())
+    out = dest.joinpath(*p.parts)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+print(release.get("version", ""))
+PY
+}
+
+prepare_source() {
+    if [ -n "$SOURCE_DIR" ]; then
+        return 0
+    fi
+    if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/../release.json" ] && [ -f "$SCRIPT_DIR/../sethop/__main__.py" ]; then
+        SOURCE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+        if ! verify_sha256 "$SOURCE_DIR/release.json" "$SETHOP_RELEASE_JSON_SHA256" "release.json"; then
+            die "local release.json does not match this installer's pinned hash — run scripts/generate_release.py"
+        fi
+        ok "Using local source tree ($SOURCE_DIR)"
+        return 0
+    fi
+    local staging
+    staging="$(mktemp -d)"
+    TMP_PATHS+=("$staging")
+    muted "Fetching release manifest & verified files..."
+    if ! download_release_tree "$staging"; then
+        die "Could not fetch/verify the sethop release from $REPO_RAW_BASE"
+    fi
+    SOURCE_DIR="$staging"
+    ok "Release files downloaded & verified against release.json"
+}
+
+sethop_cli() {
+    PYTHONPATH="$DASHBOARD_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m sethop "$@"
+}
 
 # ---------------------------------------------------------------- header
 box "sethop  ·  automated setup ($PLATFORM)" "https://openhop.cfd  ·  mode: $MODE_LABEL"
 
-# ---------------------------------------------------------------- dashboard helper
-install_dashboard() {
-    if [ "$INSTALL_DASHBOARD" = false ]; then
-        muted "Dashboard installation skipped (--skip-dashboard)"
-        return 0
-    fi
+# ---------------------------------------------------------------- sethop files
+install_sethop_files() {
+    prepare_source
+    local args=(install-files --source "$SOURCE_DIR" --mode "$MODE_LABEL")
+    [ "$INSTALL_DASHBOARD" = false ] && args+=(--skip-dashboard)
+    PYTHONPATH="$SOURCE_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m sethop "${args[@]}" \
+        || die "Failed to install verified sethop files"
 
-    local src_dash=""
-    local src_toggle=""
-    if [ -n "$SCRIPT_DIR" ]; then
-        [ -f "$SCRIPT_DIR/../dashboard/dashboard.py" ] && src_dash="$SCRIPT_DIR/../dashboard/dashboard.py"
-        [ -f "$SCRIPT_DIR/toggle.sh" ] && src_toggle="$SCRIPT_DIR/toggle.sh"
-    fi
-
-    mkdir -p "$DASHBOARD_DIR" "$BIN_DIR"
-
-    if [ -n "$src_dash" ]; then
-        cp -f "$src_dash" "$DASHBOARD_DIR/dashboard.py"
-        chmod +x "$DASHBOARD_DIR/dashboard.py"
-        ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
-        ok "Dashboard installed -> $BIN_DIR/sethop-dash"
-    elif curl -fsSL "$REPO_RAW_BASE/dashboard/dashboard.py" -o "$DASHBOARD_DIR/dashboard.py.tmp" 2>/dev/null; then
-        mv -f "$DASHBOARD_DIR/dashboard.py.tmp" "$DASHBOARD_DIR/dashboard.py"
-        chmod +x "$DASHBOARD_DIR/dashboard.py"
-        ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
-        ok "Dashboard downloaded & installed -> $BIN_DIR/sethop-dash"
-    elif [ -f "$DASHBOARD_DIR/dashboard.py" ]; then
-        rm -f "$DASHBOARD_DIR/dashboard.py.tmp"
-        ln -sf "$DASHBOARD_DIR/dashboard.py" "$BIN_DIR/sethop-dash"
-        warn "Could not download latest dashboard; kept existing copy"
-    else
-        rm -f "$DASHBOARD_DIR/dashboard.py.tmp"
-        warn "Dashboard source not found and download failed"
-        return 0
-    fi
-
-    if [ -n "$src_toggle" ]; then
-        cp -f "$src_toggle" "$DASHBOARD_DIR/toggle.sh"
-        chmod +x "$DASHBOARD_DIR/toggle.sh"
-        ok "Toggle script installed -> $DASHBOARD_DIR/toggle.sh"
-    elif curl -fsSL "$REPO_RAW_BASE/installers/toggle.sh" -o "$DASHBOARD_DIR/toggle.sh.tmp" 2>/dev/null; then
-        mv -f "$DASHBOARD_DIR/toggle.sh.tmp" "$DASHBOARD_DIR/toggle.sh"
-        chmod +x "$DASHBOARD_DIR/toggle.sh"
-        ok "Toggle script downloaded & installed -> $DASHBOARD_DIR/toggle.sh"
-    else
-        rm -f "$DASHBOARD_DIR/toggle.sh.tmp"
-    fi
-
-    if ! python3 -c "import blessed" >/dev/null 2>&1; then
-        warn "Python package 'blessed' is missing (required for interactive mode)"
-        if [ "$PLATFORM" = "linux" ] && command -v apt-get >/dev/null 2>&1; then
-            muted "Install with: sudo apt install -y python3-blessed"
+    if [ "$INSTALL_DASHBOARD" = true ]; then
+        if ! python3 -c "import blessed" >/dev/null 2>&1; then
+            warn "Python package 'blessed' is missing (required for interactive mode)"
+            if [ "$PLATFORM" = "linux" ] && command -v apt-get >/dev/null 2>&1; then
+                muted "Install with: sudo apt install -y python3-blessed"
+            else
+                muted "Install with: python3 -m pip install blessed"
+            fi
         else
-            muted "Install with: python3 -m pip install blessed"
+            ok "Python dependency 'blessed' ready"
         fi
     else
-        ok "Python dependency 'blessed' ready"
+        muted "Dashboard installation skipped (--skip-dashboard)"
     fi
 
     case ":${PATH}:" in
@@ -259,28 +361,8 @@ install_warp_macos() {
 
 # ---------------------------------------------------------------- sudoers helper
 configure_sudoers() {
-    local user_name
-    user_name="$(id -un)"
-    local sudoers_file="/etc/sudoers.d/opencode-unlimited"
-    local systemctl_bin
-    systemctl_bin="$(command -v systemctl)"
-    local rule="${user_name} ALL=(root) NOPASSWD: ${systemctl_bin} stop opencode-unlimited-keeper, ${systemctl_bin} start opencode-unlimited-keeper, ${systemctl_bin} restart opencode-unlimited-keeper, ${systemctl_bin} stop opencode-unlimited-keeper.service, ${systemctl_bin} start opencode-unlimited-keeper.service, ${systemctl_bin} restart opencode-unlimited-keeper.service"
-
-    local tmp
-    tmp="$(mktemp)"
-    printf "%s\n" "$rule" > "$tmp"
-
-    if command -v visudo >/dev/null 2>&1; then
-        if ! visudo -cf "$tmp" >/dev/null 2>&1; then
-            rm -f "$tmp"
-            warn "Generated sudoers rule failed visudo validation; skipped"
-            return 1
-        fi
-    fi
-
-    sudo install -m 0440 -o root -g root "$tmp" "$sudoers_file"
-    rm -f "$tmp"
-    ok "Passwordless sudo configured for ${user_name} ($sudoers_file)"
+    # Narrow allow-list lives in the shared Python core (single source of truth).
+    sethop_cli sudoers --write --user "$(id -un)"
 }
 
 # ---------------------------------------------------------------- step 1: prerequisites
@@ -312,10 +394,10 @@ fi
 
 # ---------------------------------------------------------------- account / no-warp path
 if [ "$INSTALL_ROUTING" = false ]; then
-    step "2/2" "Installing dashboard (no routing)"
+    step "2/2" "Installing sethop (no routing)"
     say "Routing skipped ($MODE_LABEL mode) — opencode uses your direct network"
-    install_dashboard
-    box "Setup complete  ·  $MODE_LABEL mode" "Switch later with: toggle.sh unlimited"
+    install_sethop_files
+    box "Setup complete  ·  $MODE_LABEL mode" "Switch later with: sethop toggle unlimited"
     exit 0
 fi
 
@@ -341,16 +423,35 @@ if [ -d "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME" ]; then
     ok "openhop source already present at $OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME"
 else
     tmp_zip="$(mktemp)"
-    trap 'rm -f "${tmp_zip:-}"' EXIT
+    TMP_PATHS+=("$tmp_zip")
     muted "Downloading $OPENHOP_ZIP_URL..."
-    curl -fsSL "$OPENHOP_ZIP_URL" -o "$tmp_zip"
-    unzip -q -o "$tmp_zip" -d "$OPENHOP_ARCHIVE_DIR"
+    curl -fsSL "$OPENHOP_ZIP_URL" -o "$tmp_zip" || die "Failed to download openhop source archive"
+    expected_sha="${OPENHOP_SHA256_OVERRIDE:-$OPENHOP_ZIP_SHA256}"
+    if [ "$ALLOW_UNVERIFIED_OPENHOP" = true ]; then
+        warn "Skipping openhop source SHA-256 verification (--allow-unverified-openhop)"
+    else
+        if [ -n "$OPENHOP_SHA256_OVERRIDE" ]; then
+            muted "Using caller-supplied openhop SHA-256 pin"
+        fi
+        verify_sha256 "$tmp_zip" "$expected_sha" "openhop source archive" \
+            || die "openhop source archive failed integrity verification — aborting"
+        ok "openhop source SHA-256 verified (${expected_sha:0:12}…)"
+    fi
+    unzip -q -o "$tmp_zip" -d "$OPENHOP_ARCHIVE_DIR" || die "Failed to extract openhop source archive"
     rm -f "$tmp_zip"
     ok "Extracted to $OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME"
 fi
 
-# ---------------------------------------------------------------- step 4: run openhop installer
-step "4/6" "Running openhop installer"
+# ---------------------------------------------------------------- step 4: sethop CLI & dashboard
+step "4/6" "Installing sethop CLI & dashboard"
+
+install_sethop_files
+if [ -d "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME" ]; then
+    sethop_cli manifest-add-dir --path "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME" >/dev/null 2>&1 || true
+fi
+
+# ---------------------------------------------------------------- step 5: run openhop installer
+step "5/6" "Running openhop installer"
 
 if [ ! -f "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME/install.sh" ]; then
     die "Missing installer at $OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME/install.sh"
@@ -359,13 +460,30 @@ fi
     cd "$OPENHOP_ARCHIVE_DIR/$OPENHOP_SRC_NAME"
     bash install.sh
 )
+if [ -f "$OPENHOP_DATA_DIR/real-opencode" ]; then
+    sethop_cli manifest-record-backup \
+        --original "$BIN_DIR/opencode" \
+        --backup "$OPENHOP_DATA_DIR/real-opencode" >/dev/null 2>&1 || true
+fi
+if [ -f "$OPENHOP_DATA_DIR/opencode.bak" ]; then
+    sethop_cli manifest-record-backup \
+        --original "$BIN_DIR/opencode" \
+        --backup "$OPENHOP_DATA_DIR/opencode.bak" >/dev/null 2>&1 || true
+fi
 ok "openhop installer completed"
 
-# ---------------------------------------------------------------- step 5: services & sudoers
-step "5/6" "Configuring services"
+# ---------------------------------------------------------------- step 6: services, sudoers & verify
+step "6/6" "Configuring services & verifying setup"
 
 if [ "$PLATFORM" = "linux" ]; then
-    configure_sudoers || true
+    configure_sudoers || warn "Could not install narrowed sudoers rule (re-run: sethop sudoers --write)"
+    if systemctl --user is-active --quiet warp-taskbar.service 2>/dev/null || systemctl --user is-enabled --quiet warp-taskbar.service 2>/dev/null; then
+        systemctl --user disable --now warp-taskbar.service >/dev/null 2>&1 || true
+        ok "Disabled warp-taskbar.service (prevents GUI from overriding proxy :40000)"
+    fi
+    if command -v warp-cli >/dev/null 2>&1; then
+        warp-cli --accept-tos tunnel protocol set MASQUE >/dev/null 2>&1 || true
+    fi
     if sudo systemctl restart opencode-unlimited-keeper.service 2>/dev/null; then
         ok "opencode-unlimited-keeper.service restarted"
     else
@@ -386,10 +504,11 @@ else
     fi
 fi
 
-# ---------------------------------------------------------------- step 6: dashboard & verify
-step "6/6" "Installing dashboard & verifying setup"
-
-install_dashboard
+if sethop_cli verify >/dev/null 2>&1; then
+    ok "sethop files verified against install manifest"
+else
+    warn "Installed files differ from manifest — run: sethop verify"
+fi
 
 command -v warp-cli >/dev/null 2>&1 && ok "warp-cli found" || warn "warp-cli not found in PATH"
 
@@ -428,6 +547,10 @@ printf "\n"
 say "Next steps:"
 printf "    %bopencode%b                     launch OpenCode through openhop\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop-dash%b                  open interactive control panel\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop status%b                show mode, version and install health\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop toggle account%b        switch between unlimited and direct mode\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop update%b                verify and install the latest sethop\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop uninstall%b             remove sethop and restore opencode\n" "$C_ACCENT" "$C_RESET"
 printf "    %bopencode-unlimited-hop%b       force a fresh IP now\n" "$C_ACCENT" "$C_RESET"
 printf "    %bopencode-unlimited-doctor%b    run health diagnostics\n" "$C_ACCENT" "$C_RESET"
 printf "\n"

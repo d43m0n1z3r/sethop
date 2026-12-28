@@ -1,0 +1,219 @@
+"""Resolved filesystem locations for sethop and openhop.
+
+Everything is derived from an explicit environment mapping so tests can point
+HOME / LOCALAPPDATA / XDG_* at a temporary directory and never touch a live
+installation.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Optional
+
+
+def detect_platform() -> str:
+    if os.name == "nt":
+        return "windows"
+    import sys
+
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+@dataclass(frozen=True)
+class Paths:
+    home: Path
+    platform: str
+    etc_dir: Path
+    local_appdata: Optional[Path] = None
+    xdg_state_home: Optional[Path] = None
+
+    # ---------------------------------------------------------------- factories
+    @classmethod
+    def resolve(
+        cls,
+        platform: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        home: Optional[Path] = None,
+        etc_dir: Optional[Path] = None,
+    ) -> "Paths":
+        env = dict(os.environ if env is None else env)
+        plat = platform or detect_platform()
+        if home is None:
+            if plat == "windows":
+                home = Path(env.get("USERPROFILE") or env.get("HOME") or Path.home())
+            else:
+                home = Path(env.get("HOME") or Path.home())
+        local = None
+        if plat == "windows":
+            local = Path(env.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        xdg_state = env.get("XDG_STATE_HOME")
+        if etc_dir is None:
+            # SETHOP_ETC_DIR exists for test isolation and custom prefixes;
+            # production always uses /etc.
+            override = env.get("SETHOP_ETC_DIR")
+            etc_dir = Path(override) if override else Path("/etc")
+        return cls(
+            home=Path(home),
+            platform=plat,
+            etc_dir=Path(etc_dir),
+            local_appdata=local,
+            xdg_state_home=Path(xdg_state) if xdg_state else None,
+        )
+
+    # ---------------------------------------------------------------- locations
+    @property
+    def share_dir(self) -> Path:
+        if self.platform == "windows":
+            assert self.local_appdata is not None
+            return self.local_appdata / "sethop"
+        return self.home / ".local" / "share" / "sethop"
+
+    @property
+    def bin_dir(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir
+        return self.home / ".local" / "bin"
+
+    @property
+    def state_root(self) -> Path:
+        if self.platform == "windows":
+            assert self.local_appdata is not None
+            return self.local_appdata / "sethop"
+        if self.xdg_state_home is not None:
+            return self.xdg_state_home
+        return self.home / ".local" / "state"
+
+    @property
+    def state_dir(self) -> Path:
+        """sethop's own state (install manifest, future config/history)."""
+        if self.platform == "windows":
+            return self.share_dir
+        return self.state_root / "sethop"
+
+    @property
+    def dashboard_state_dir(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir
+        return self.state_root / "sethop-dash"
+
+    @property
+    def dashboard_state_file(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir / "dashboard-state.json"
+        return self.dashboard_state_dir / "state.json"
+
+    @property
+    def manifest_file(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir / "install-manifest.json"
+        return self.state_dir / "install-manifest.json"
+
+    @property
+    def installed_release_file(self) -> Path:
+        return self.share_dir / "release.json"
+
+    @property
+    def dashboard_py(self) -> Path:
+        return self.share_dir / "dashboard.py"
+
+    @property
+    def package_dir(self) -> Path:
+        return self.share_dir / "sethop"
+
+    @property
+    def dashboard_launcher(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir / "sethop-dash.cmd"
+        return self.bin_dir / "sethop-dash"
+
+    @property
+    def cli_launcher(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir / "sethop.cmd"
+        return self.bin_dir / "sethop"
+
+    @property
+    def toggle_script(self) -> Path:
+        suffix = ".ps1" if self.platform == "windows" else ".sh"
+        return self.share_dir / f"toggle{suffix}"
+
+    @property
+    def uninstall_script(self) -> Path:
+        suffix = ".ps1" if self.platform == "windows" else ".sh"
+        return self.share_dir / f"uninstall{suffix}"
+
+    # ------------------------------------------------------- upstream openhop
+    @property
+    def openhop_data_dir(self) -> Path:
+        return self.home / ".local" / "share" / "opencode-unlimited"
+
+    @property
+    def openhop_scripts_dir(self) -> Path:
+        return self.openhop_data_dir / "scripts"
+
+    @property
+    def zen_lane_script(self) -> Path:
+        return self.openhop_scripts_dir / "zen-lane.sh"
+
+    @property
+    def guard_state_file(self) -> Path:
+        return self.openhop_data_dir / "guard" / "state.json"
+
+    @property
+    def opencode_backup(self) -> Path:
+        return self.openhop_data_dir / "opencode.bak"
+
+    @property
+    def opencode_shim(self) -> Path:
+        return self.bin_dir / "opencode"
+
+    @property
+    def real_opencode(self) -> Path:
+        return self.home / ".opencode" / "bin" / "opencode"
+
+    @property
+    def legacy_setup_dir(self) -> Path:
+        return self.home / ".local" / "share" / "openhop-setup"
+
+    @property
+    def sudoers_file(self) -> Path:
+        return self.etc_dir / "sudoers.d" / "opencode-unlimited"
+
+    @property
+    def launchd_plist(self) -> Path:
+        return self.home / "Library" / "LaunchAgents" / "opencode-unlimited.plist"
+
+    @property
+    def vps_flag(self) -> Path:
+        return self.etc_dir / "opencode-unlimited-vps.flag"
+
+    @property
+    def keeper_unit_file(self) -> Path:
+        return self.etc_dir / "systemd" / "system" / "opencode-unlimited-keeper.service"
+
+    @property
+    def guard_unit_file(self) -> Path:
+        return self.home / ".config" / "systemd" / "user" / "opencode-unlimited-guard.service"
+
+    @property
+    def keeper_path_bin(self) -> Path:
+        return Path("/usr/local/bin/opencode-unlimited-keeper")
+
+    @property
+    def openhop_exe_candidates(self):
+        assert self.local_appdata is not None
+        return [
+            self.local_appdata / "sethop" / "openhop.exe",
+            self.local_appdata / "openhop-setup" / "openhop.exe",
+        ]
+
+    @property
+    def openhop_exe(self) -> Optional[Path]:
+        for p in self.openhop_exe_candidates:
+            if p.exists():
+                return p
+        return None

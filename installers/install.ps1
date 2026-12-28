@@ -1,19 +1,44 @@
-﻿# sethop automated setup for Windows
+# sethop automated setup for Windows
 #
-# Installs Cloudflare WARP, openhop, toggle script, and sethop-dash.
+# Installs Cloudflare WARP, openhop, sethop CLI, toggle/uninstall scripts, and
+# sethop-dash. All sethop files and openhop.exe are SHA-256 verified against
+# the pinned release metadata before use.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File installers\install.ps1
 #   powershell -ExecutionPolicy Bypass -File installers\install.ps1 -Account
 #   powershell -ExecutionPolicy Bypass -File installers\install.ps1 -NoWarp
+#   powershell -ExecutionPolicy Bypass -File installers\install.ps1 -OpenhopSha256 <hex>
+#   powershell -ExecutionPolicy Bypass -File installers\install.ps1 -AllowUnverifiedOpenhop
 
 param(
     [switch]$Account,
     [switch]$NoWarp,
-    [switch]$SkipDashboard
+    [switch]$SkipDashboard,
+    [string]$OpenhopSha256 = "",
+    [switch]$AllowUnverifiedOpenhop,
+    [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Help) {
+    Write-Host @"
+sethop automated setup (Windows)
+
+Usage:
+  install.ps1 [options]
+
+Options:
+  -Account                 Install without routing (paid OpenCode accounts)
+  -NoWarp                  Skip WARP and openhop routing setup
+  -SkipDashboard           Do not install sethop-dash
+  -OpenhopSha256 <hex>     Override the pinned openhop.exe SHA-256
+  -AllowUnverifiedOpenhop  Explicitly skip openhop.exe hash verification
+  -Help                    Show this help and exit
+"@
+    exit 0
+}
 
 # ---------------------------------------------------------------- styling
 function Write-Step([string]$Num, [string]$Msg) {
@@ -47,6 +72,143 @@ function Write-Box([string]$Line1, [string]$Line2 = "") {
     Write-Host "╰$bar╯" -ForegroundColor DarkGray
 }
 
+# ---------------------------------------------------------------- constants
+$scriptDir = $PSScriptRoot
+$shareDir = "$env:LOCALAPPDATA\sethop"
+$openhopExe = "$shareDir\openhop.exe"
+$repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
+$openhopUrl = "https://openhop.cfd/download/openhop.exe"
+$SethopReleaseJsonSha256 = "1e5e1a4b0b2192747f21ab8bf471a994fa370b784dc0dfec6bad24f2c860aa71"
+
+$skipRouting = $Account -or $NoWarp
+$modeLabel = if ($Account) { "account" } elseif ($NoWarp) { "no-warp" } else { "unlimited" }
+
+# ---------------------------------------------------------------- helpers
+function Get-Sha256([string]$Path) {
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+}
+
+function Assert-Sha256([string]$Path, [string]$Expected, [string]$Label) {
+    $actual = Get-Sha256 $Path
+    $want = $Expected.Trim().ToLowerInvariant()
+    if ($actual -ne $want) {
+        Write-Fail "SHA-256 mismatch for ${Label}: expected $want, got $actual"
+    }
+}
+
+function Find-Python3 {
+    $candidates = @()
+    foreach ($name in @("python", "python3")) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $candidates += @{ Exe = $cmd.Source; Prefix = @() } }
+    }
+    $py = Get-Command "py" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($py) { $candidates += @{ Exe = $py.Source; Prefix = @("-3") } }
+    foreach ($cand in $candidates) {
+        try {
+            $out = & $cand.Exe @($cand.Prefix + @("-c", "import sys; print(sys.version_info[0])")) 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($out | Out-String).Trim() -eq "3") { return $cand }
+        } catch { }
+    }
+    return $null
+}
+
+$script:Py = Find-Python3
+if (-not $script:Py) {
+    Write-Fail "Python 3.8+ is required. Install from https://www.python.org/downloads/ and re-run."
+}
+
+function Invoke-Python {
+    param([string[]]$PyArgs)
+    & $script:Py.Exe @($script:Py.Prefix + $PyArgs)
+    return $LASTEXITCODE
+}
+
+function Invoke-SethopModule {
+    param([string]$Root, [string[]]$SethopArgs)
+    $oldPyPath = $env:PYTHONPATH
+    $env:PYTHONPATH = if ($oldPyPath) { "$Root;$oldPyPath" } else { $Root }
+    try {
+        & $script:Py.Exe @($script:Py.Prefix + @("-m", "sethop") + $SethopArgs)
+        return $LASTEXITCODE
+    } finally {
+        $env:PYTHONPATH = $oldPyPath
+    }
+}
+
+function Get-ReleaseSource {
+    # Verify and stage the release tree (local checkout or verified download).
+    $localRoot = if ($scriptDir) { Split-Path -Parent $scriptDir } else { $null }
+    if ($localRoot -and (Test-Path (Join-Path $localRoot "release.json")) -and (Test-Path (Join-Path $localRoot "sethop\__main__.py"))) {
+        Assert-Sha256 (Join-Path $localRoot "release.json") $SethopReleaseJsonSha256 "release.json"
+        $release = Get-Content -Raw -Path (Join-Path $localRoot "release.json") | ConvertFrom-Json
+        Write-Ok "Using local source tree ($localRoot)"
+        return @{ Dir = $localRoot; Release = $release; Temp = $null; Version = $release.version }
+    }
+
+    $tmp = Join-Path $env:TEMP ("sethop-release-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    Write-Muted "Fetching release manifest & verified files..."
+    $relPath = Join-Path $tmp "release.json"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri "$repoRawBase/release.json" -OutFile $relPath -UseBasicParsing
+    } catch {
+        Write-Fail "Could not download release.json: $_"
+    }
+    Assert-Sha256 $relPath $SethopReleaseJsonSha256 "release.json"
+    $release = Get-Content -Raw -Path $relPath | ConvertFrom-Json
+    foreach ($prop in $release.files.PSObject.Properties) {
+        $rel = [string]$prop.Name
+        $digest = [string]$prop.Value
+        if ($rel.StartsWith("/") -or $rel -match '(^|/)\.\.(/|$)') {
+            Write-Fail "Unsafe path in release.json: $rel"
+        }
+        $dest = Join-Path $tmp ($rel -replace "/", "\")
+        $parent = Split-Path -Parent $dest
+        if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        try {
+            Invoke-WebRequest -Uri "$repoRawBase/$rel" -OutFile $dest -UseBasicParsing
+        } catch {
+            Write-Fail "Could not download ${rel}: $_"
+        }
+        Assert-Sha256 $dest $digest $rel
+    }
+    Write-Ok "Release files downloaded & verified against release.json"
+    return @{ Dir = $tmp; Release = $release; Temp = $tmp; Version = $release.version }
+}
+
+function Install-SethopFiles([hashtable]$Source) {
+    $sethopArgs = @("install-files", "--source", $Source.Dir, "--mode", $modeLabel)
+    if ($SkipDashboard) { $sethopArgs += "--skip-dashboard" }
+    $rc = Invoke-SethopModule $Source.Dir $sethopArgs
+    if ($Source.Temp -and (Test-Path $Source.Temp)) {
+        Remove-Item -Recurse -Force $Source.Temp -ErrorAction SilentlyContinue
+    }
+    if ($rc -ne 0) { Write-Fail "Failed to install verified sethop files" }
+
+    # Add the install directory to the user PATH so sethop/sethop-dash work.
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    $parts = $userPath.Split(";") | Where-Object { $_ -ne "" }
+    if ($parts -notcontains $shareDir) {
+        $newPath = ($parts + $shareDir) -join ";"
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        Write-Warn "Added $shareDir to user PATH (open a new terminal to use sethop)"
+    }
+
+    if (-not $SkipDashboard) {
+        $pyCheck = Invoke-Python @("-c", "import blessed")
+        if ($pyCheck -ne 0) {
+            Write-Warn "Python package 'blessed' is missing (interactive dashboard requires: pip install blessed)"
+        } else {
+            Write-Ok "Python dependency 'blessed' ready"
+        }
+    } else {
+        Write-Muted "Dashboard installation skipped (-SkipDashboard)"
+    }
+}
+
 function Find-WarpCli {
     $cmd = Get-Command warp-cli.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
@@ -60,110 +222,10 @@ function Find-WarpCli {
     return $null
 }
 
-function Install-Dashboard([string]$OpenhopDir, [string]$ScriptDir) {
-    if ($SkipDashboard) {
-        Write-Muted "Dashboard installation skipped (-SkipDashboard)"
-        return
-    }
-
-    New-Item -ItemType Directory -Force -Path $OpenhopDir | Out-Null
-    $srcDash = if ($ScriptDir) { Join-Path $ScriptDir "..\dashboard\dashboard.py" } else { $null }
-    $srcToggle = if ($ScriptDir) { Join-Path $ScriptDir "toggle.ps1" } else { $null }
-
-    $repoRawBase = "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main"
-    $destDash = Join-Path $OpenhopDir "dashboard.py"
-    $destToggle = Join-Path $OpenhopDir "toggle.ps1"
-    $dashReady = $false
-
-    if ($srcDash -and (Test-Path $srcDash)) {
-        Copy-Item $srcDash $destDash -Force
-        $dashReady = $true
-    } else {
-        try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri "$repoRawBase/dashboard/dashboard.py" -OutFile $destDash -UseBasicParsing
-            $dashReady = $true
-        } catch {
-            Write-Warn "Could not download dashboard.py: $_"
-        }
-    }
-
-    if ($dashReady) {
-        # Create sethop-dash.cmd wrapper so the command works from any terminal
-        $cmdWrapper = @"
-@echo off
-where python >nul 2>&1
-if %errorlevel% equ 0 (
-    python "%~dp0dashboard.py" %*
-    exit /b %errorlevel%
-)
-where py >nul 2>&1
-if %errorlevel% equ 0 (
-    py -3 "%~dp0dashboard.py" %*
-    exit /b %errorlevel%
-)
-echo Python 3 not found. Install Python 3 and re-run. >&2
-exit /b 1
-"@
-        Set-Content -Path (Join-Path $OpenhopDir "sethop-dash.cmd") -Value $cmdWrapper -Encoding ASCII
-        Write-Ok "Dashboard installed -> $OpenhopDir\sethop-dash.cmd"
-    } else {
-        Write-Warn "dashboard.py not found and download failed; skipped"
-    }
-
-    if ($srcToggle -and (Test-Path $srcToggle)) {
-        Copy-Item $srcToggle $destToggle -Force
-        Write-Ok "Toggle script installed -> $destToggle"
-    } else {
-        try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri "$repoRawBase/installers/toggle.ps1" -OutFile $destToggle -UseBasicParsing
-            Write-Ok "Toggle script downloaded & installed -> $destToggle"
-        } catch {
-            Write-Warn "Could not download toggle.ps1: $_"
-        }
-    }
-
-    # Add install directory to user PATH
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    if (-not $userPath) { $userPath = "" }
-    $parts = $userPath.Split(";") | Where-Object { $_ -ne "" }
-    if ($parts -notcontains $OpenhopDir) {
-        $newPath = ($parts + $OpenhopDir) -join ";"
-        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-        Write-Warn "Added $OpenhopDir to user PATH (open a new terminal to use sethop-dash)"
-    }
-
-    # Soft check for Python + blessed
-    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $pyCmd) { $pyCmd = Get-Command py -ErrorAction SilentlyContinue }
-    if (-not $pyCmd) {
-        Write-Warn "Python 3 not found — install it to use sethop-dash"
-    } else {
-        & $pyCmd.Source -c "import blessed" 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warn "Python package 'blessed' is missing (interactive mode requires: pip install blessed)"
-        } else {
-            Write-Ok "Python dependency 'blessed' ready"
-        }
-    }
-}
-
-$scriptDir = $PSScriptRoot
-$openhopDir = "$env:LOCALAPPDATA\sethop"
-$openhopExe = "$openhopDir\openhop.exe"
-$skipRouting = $Account -or $NoWarp
-$modeLabel = if ($Account) { "account" } elseif ($NoWarp) { "no-warp" } else { "unlimited" }
-
 Write-Box "sethop  ·  automated setup (windows)" "https://openhop.cfd  ·  mode: $modeLabel"
 
 # ---------------------------------------------------------------- 1: prerequisites
 Write-Step "1/5" "Checking prerequisites"
-
-$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) {
-    Write-Fail "Run this script from an Administrator PowerShell window"
-}
 
 $osVersion = [Environment]::OSVersion.Version
 if ($osVersion.Major -lt 10) {
@@ -172,13 +234,25 @@ if ($osVersion.Major -lt 10) {
 if (-not [Environment]::Is64BitOperatingSystem) {
     Write-Fail "64-bit Windows is required"
 }
-Write-Ok "Platform: Windows $($osVersion.Major) (x64, elevated)"
+if ($skipRouting) {
+    Write-Ok "Platform: Windows $($osVersion.Major) (x64)"
+} else {
+    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        Write-Fail "Run this script from an Administrator PowerShell window (or use -Account/-NoWarp without admin)"
+    }
+    Write-Ok "Platform: Windows $($osVersion.Major) (x64, elevated)"
+}
+Write-Ok "Python: $($script:Py.Exe)"
+
+$source = Get-ReleaseSource
+Write-Ok "Release metadata: sethop $($source.Version)"
 
 # ---------------------------------------------------------------- account / no-warp path
 if ($skipRouting) {
-    Write-Step "2/2" "Installing dashboard (no routing)"
+    Write-Step "2/2" "Installing sethop (no routing)"
     Write-Muted "Routing skipped ($modeLabel mode) — opencode uses your direct network"
-    Install-Dashboard -OpenhopDir $openhopDir -ScriptDir $scriptDir
+    Install-SethopFiles $source
     Write-Box "Setup complete  ·  $modeLabel mode" "Switch later with: toggle.ps1 unlimited"
     exit 0
 }
@@ -217,26 +291,60 @@ if ($warpPath) {
 # ---------------------------------------------------------------- 3: openhop
 Write-Step "3/5" "Downloading openhop"
 
-New-Item -ItemType Directory -Force -Path $openhopDir | Out-Null
-if (Test-Path $openhopExe) {
-    Write-Ok "openhop.exe already present at $openhopExe"
-} else {
-    $openhopUrl = "https://openhop.cfd/download/openhop.exe"
+New-Item -ItemType Directory -Force -Path $shareDir | Out-Null
+$expectedOpenhopSha = if ($OpenhopSha256) { $OpenhopSha256.Trim().ToLowerInvariant() } else { [string]$source.Release.upstream.openhop.windows_exe.sha256 }
+if ($expectedOpenhopSha -notmatch '^[0-9a-f]{64}$' -and -not $AllowUnverifiedOpenhop) {
+    Write-Fail "No valid openhop.exe SHA-256 pin in release metadata — refusing unpinned download"
+}
+
+$needDownload = -not (Test-Path $openhopExe)
+if (-not $needDownload -and -not $AllowUnverifiedOpenhop) {
+    $actualExisting = Get-Sha256 $openhopExe
+    if ($actualExisting -ne $expectedOpenhopSha) {
+        Write-Warn "Existing openhop.exe does not match pinned SHA-256 — re-downloading"
+        Remove-Item -Force $openhopExe
+        $needDownload = $true
+    } else {
+        Write-Ok "openhop.exe already present & verified ($openhopExe)"
+    }
+}
+if ($needDownload) {
+    $tmpExe = "$openhopExe.tmp"
     Write-Muted "Downloading $openhopUrl..."
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $openhopUrl -OutFile $openhopExe -UseBasicParsing
-        Write-Ok "Downloaded openhop.exe"
+        Invoke-WebRequest -Uri $openhopUrl -OutFile $tmpExe -UseBasicParsing
     } catch {
+        Remove-Item -Force $tmpExe -ErrorAction SilentlyContinue
         Write-Fail "Failed to download openhop.exe: $_"
     }
+    if ($AllowUnverifiedOpenhop) {
+        Write-Warn "Skipping openhop.exe SHA-256 verification (-AllowUnverifiedOpenhop)"
+    } else {
+        $actualTmpSha = Get-Sha256 $tmpExe
+        if ($actualTmpSha -ne $expectedOpenhopSha) {
+            Remove-Item -Force $tmpExe -ErrorAction SilentlyContinue
+            Write-Fail "SHA-256 mismatch for openhop.exe: expected $expectedOpenhopSha, got $actualTmpSha"
+        }
+        Write-Ok "openhop.exe SHA-256 verified ($($expectedOpenhopSha.Substring(0, 12))…)"
+    }
+    Move-Item -Force $tmpExe $openhopExe
+    Write-Ok "Downloaded openhop.exe"
 }
 
-# ---------------------------------------------------------------- 4: launch & shortcut
-Write-Step "4/5" "Launching openhop & creating shortcut"
+# ---------------------------------------------------------------- 4: sethop CLI & dashboard
+Write-Step "4/5" "Installing sethop CLI & dashboard"
+
+Install-SethopFiles $source
+if (Test-Path $openhopExe) {
+    Invoke-SethopModule $shareDir @("manifest-add-file", "--path", $openhopExe, "--kind", "upstream-exe") | Out-Null
+}
+
+# ---------------------------------------------------------------- 5: launch, shortcut & verify
+Write-Step "5/5" "Launching openhop & verifying setup"
 
 try {
-    Start-Process $openhopExe -ArgumentList "--tray" -WorkingDirectory $openhopDir
+    Start-Process $openhopExe -ArgumentList "--tray" -WorkingDirectory $shareDir
     Write-Ok "openhop launched in tray"
     Write-Muted "Complete the first-run setup in the openhop window and accept WARP terms"
 } catch {
@@ -250,7 +358,7 @@ if (-not (Test-Path $shortcutPath)) {
         $wsh = New-Object -ComObject WScript.Shell
         $shortcut = $wsh.CreateShortcut($shortcutPath)
         $shortcut.TargetPath = $openhopExe
-        $shortcut.WorkingDirectory = $openhopDir
+        $shortcut.WorkingDirectory = $shareDir
         $shortcut.Description = "openhop - OpenCode routing control"
         $shortcut.Save()
         Write-Ok "Desktop shortcut created"
@@ -260,11 +368,16 @@ if (-not (Test-Path $shortcutPath)) {
 } else {
     Write-Ok "Desktop shortcut already exists"
 }
+if (Test-Path $shortcutPath) {
+    Invoke-SethopModule $shareDir @("manifest-add-file", "--path", $shortcutPath, "--kind", "shortcut") | Out-Null
+}
 
-# ---------------------------------------------------------------- 5: dashboard & verify
-Write-Step "5/5" "Installing dashboard & verifying setup"
-
-Install-Dashboard -OpenhopDir $openhopDir -ScriptDir $scriptDir
+$verifyRc = Invoke-SethopModule $shareDir @("verify")
+if ($verifyRc -eq 0) {
+    Write-Ok "sethop files verified against install manifest"
+} else {
+    Write-Warn "Installed files differ from manifest — run: sethop verify"
+}
 
 $warpPath = Find-WarpCli
 if ($warpPath) { Write-Ok "warp-cli verified ($warpPath)" } else { Write-Warn "warp-cli not found yet (check PATH or restart)" }
@@ -275,5 +388,8 @@ Write-Host ""
 Write-Muted "Manual controls:"
 Write-Host "    openhop.exe --hop        " -ForegroundColor Cyan -NoNewline; Write-Host "force a fresh IP now" -ForegroundColor Gray
 Write-Host "    openhop.exe --doctor     " -ForegroundColor Cyan -NoNewline; Write-Host "run health diagnostics" -ForegroundColor Gray
+Write-Host "    sethop status            " -ForegroundColor Cyan -NoNewline; Write-Host "show mode, version and install health" -ForegroundColor Gray
+Write-Host "    sethop update            " -ForegroundColor Cyan -NoNewline; Write-Host "verify and install the latest sethop" -ForegroundColor Gray
+Write-Host "    sethop uninstall         " -ForegroundColor Cyan -NoNewline; Write-Host "remove sethop and restore opencode" -ForegroundColor Gray
 Write-Host "    sethop-dash              " -ForegroundColor Cyan -NoNewline; Write-Host "open interactive control panel" -ForegroundColor Gray
 Write-Host ""
