@@ -18,11 +18,14 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from ..collector import Collector, Snapshot
 from ..config import ConfigResult, load_config
-from ..heal import HealConfig, HealEngine, HealPolicy
+from ..core import launchd_load, launchd_unload
+from ..diagnostics import run_diagnostics
+from ..heal import HealConfig, HealEngine, HealPolicy, run_verified_hop
 from ..history import compute_stats
 from ..notify import Notifier, NotifyConfig
 from ..paths import Paths
-from ..probes import ServiceInfo, warp_cmd
+from ..probes import ServiceInfo, check_proxy_port, warp_cmd
+from ..report import build_report
 from ..util import run_cmd
 from . import theme
 from .agent import AgentClient, run_agent
@@ -58,6 +61,8 @@ def _default_quick_actions(keymap: Dict[str, str]) -> List[QuickAction]:
     return [
         QuickAction(keymap.get("hop", "h"), "Hop", "action_hop"),
         QuickAction(keymap.get("doctor", "d"), "Doctor", "action_doctor"),
+        QuickAction(keymap.get("diagnostics", "D"), "Diag", "action_open_diagnostics"),
+        QuickAction(keymap.get("report", "E"), "Report", "action_export_report"),
         QuickAction(keymap.get("toggle", "t"), "Toggle", "action_toggle"),
         QuickAction(keymap.get("connect", "c"), "Connect", "action_connect"),
         QuickAction(keymap.get("disconnect", "s"), "Disconnect", "action_disconnect"),
@@ -83,7 +88,7 @@ class Dashboard:
     ) -> None:
         self.term: Any = None
         self.script_dir = Path(script_dir) if script_dir is not None else Path(__file__).resolve().parent
-        self.paths = Paths.resolve(config_path=config_path)
+        self.paths = collector.paths if collector is not None else Paths.resolve(config_path=config_path)
         self.platform = self.paths.platform
         cli_overrides = (
             {"collector": {"refresh_interval": float(refresh_interval)}}
@@ -180,6 +185,7 @@ class Dashboard:
         self.opencode_log_file: Optional[Path] = self.collector.opencode_log_file
         self.log_tail_lines: List[str] = []
         self.stats: Dict[str, Any] = {}
+        self.diagnostics_data: Optional[Dict[str, Any]] = None
 
         # Paths
         self.warp_cli: Optional[Path] = None
@@ -417,6 +423,7 @@ class Dashboard:
             snapshot_mode=self._snapshot_mode,
             read_only=self.collector.read_only,
             stats=dict(self.stats),
+            diagnostics_data=self.diagnostics_data,
             paths_summary=[
                 ("warp-cli", self.warp_cli),
                 ("hop", self.hop_bin),
@@ -494,31 +501,92 @@ class Dashboard:
             self.set_status(msg, "error", 6.0)
             return
 
+        hop_bin = self.hop_bin
+
         def task() -> None:
-            argv = [str(self.hop_bin), "--hop"] if self.platform == "windows" else [str(self.hop_bin)]
-            pre_ip = self.egress_ip
-            t0 = time.monotonic()
-            rc, out, err, run_err = run_cmd(argv, timeout=60.0)
-            dur = time.monotonic() - t0
-            self._record_command("Hop (new IP)", " ".join(argv), rc, out, err, run_err, dur)
+            heal_cfg = self.heal_policy.config
+            verified_recorded = False
+
+            def _on_success(vres) -> None:
+                nonlocal verified_recorded
+                verified_recorded = True
+                self.collector.record_hop(
+                    ok=True,
+                    duration_s=vres.duration_s,
+                    attempts=vres.attempts,
+                    pre_ip=vres.pre_ip,
+                    post_ip=vres.post_ip,
+                    verified=True,
+                    burnt=False,
+                )
+
+            res = run_verified_hop(
+                platform=self.platform,
+                hop_bin=hop_bin,
+                proxy_host=self.proxy_host,
+                proxy_port=self.proxy_port,
+                guard_state_file=self.paths.guard_state_file,
+                max_retries=heal_cfg.hop_max_retries,
+                backoff_base=heal_cfg.hop_backoff_base,
+                backoff_cap=heal_cfg.hop_backoff_cap,
+                runner=self.collector.runner,
+                egress_fetcher=self.collector.egress_fetcher,
+                on_verified_success=_on_success,
+            )
             self.collector.invalidate_settings_cache()
-            if rc == 0:
-                self.collector.record_hop(ok=True, duration_s=dur, pre_ip=pre_ip)
-                self.add_activity("ok", f"Hop completed in {dur:.1f}s")
-                self.set_status(f"Hop completed ({dur:.1f}s) — refreshing IP", "ok", 5.0)
+            summary_lines = [
+                f"ok: {res.ok}",
+                f"attempts: {res.attempts}",
+                f"duration: {res.duration_s:.1f}s",
+                f"pre_ip: {res.pre_ip or '—'}",
+                f"post_ip: {res.post_ip or '—'}",
+            ]
+            if res.burnt:
+                summary_lines.append("burnt: true")
+            if res.error:
+                summary_lines.append(f"error: {res.error}")
+            self._record_command(
+                "Hop (verified IP rotation)",
+                str(hop_bin),
+                0 if res.ok else 1,
+                "\n".join(summary_lines),
+                "",
+                None,
+                res.duration_s,
+            )
+            if res.ok:
+                if not verified_recorded:
+                    self.collector.record_hop(
+                        ok=True,
+                        duration_s=res.duration_s,
+                        attempts=res.attempts,
+                        pre_ip=res.pre_ip,
+                        post_ip=res.post_ip,
+                        verified=True,
+                    )
+                self.add_activity("ok", f"Hop verified ({res.post_ip}) in {res.duration_s:.1f}s ({res.attempts} tries)")
+                self.set_status(f"Hop verified: {res.post_ip} ({res.duration_s:.1f}s)", "ok", 5.0)
             else:
-                reason = run_err or f"exit code {rc}"
-                self.collector.record_hop(ok=False, duration_s=dur, pre_ip=pre_ip, error=reason)
-                self.notifier.enqueue("hop_failed", "sethop: hop failed", reason)
-                self.add_activity("error", f"Hop failed ({reason})")
-                self.set_status(f"Hop failed ({reason}) — press [o] for output", "error", 7.0)
+                self.collector.record_hop(
+                    ok=False,
+                    duration_s=res.duration_s,
+                    attempts=res.attempts,
+                    pre_ip=res.pre_ip,
+                    post_ip=res.post_ip,
+                    verified=False,
+                    burnt=res.burnt,
+                    error=res.error,
+                )
+                self.notifier.enqueue("hop_failed", "sethop: hop failed", res.error or "verification failed")
+                self.add_activity("error", f"Hop failed after {res.attempts} attempts ({res.error})")
+                self.set_status(f"Hop failed ({res.error}) — press [o] for output", "error", 7.0)
                 with self.lock:
                     self.view = "output"
                     self.scroll_offset = 0
                     self._needs_full_clear = True
             self.refresh(force_egress=True)
 
-        self._run_action_async("Hopping to new IP", task)
+        self._run_action_async("Hopping to verified new IP", task)
 
     def action_doctor(self) -> None:
         if not self.doctor_bin or not self.doctor_bin.exists():
@@ -633,11 +701,68 @@ class Dashboard:
 
         def task() -> None:
             t0 = time.monotonic()
-            ok, detail = self.heal_engine._run_fix_proxy()
-            self._record_command("Fix WARP proxy", f"warp-cli MASQUE + proxy :{self.proxy_port}", 0 if ok else 1, detail, "", None, time.monotonic() - t0)
+            logs: List[str] = []
+            errors = 0
+
+            if self.platform == "linux":
+                rc, out, err, run_err = self.collector.runner(
+                    ["systemctl", "--user", "stop", "warp-taskbar.service"],
+                    timeout=5.0,
+                )
+                if rc == 0:
+                    logs.append("warp-taskbar.service: stopped")
+                else:
+                    detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                    logs.append(f"warp-taskbar.service: skipped ({detail})")
+
+            for label, args, timeout in (
+                ("protocol MASQUE", ("tunnel", "protocol", "set", "MASQUE"), 10.0),
+                ("mode proxy", ("mode", "proxy"), 10.0),
+                (f"proxy port {self.proxy_port}", ("proxy", "port", str(self.proxy_port)), 10.0),
+                ("connect", ("connect",), 15.0),
+            ):
+                rc, out, err, run_err = warp_cmd(self.warp_cli, args, timeout=timeout, runner=self.collector.runner)
+                if rc == 0 and not run_err:
+                    logs.append(f"{label}: ok")
+                else:
+                    errors += 1
+                    detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                    logs.append(f"{label}: failed ({detail})")
+
+            listening = False
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if check_proxy_port(self.proxy_host, self.proxy_port, timeout=0.35, connector=self.collector.connector):
+                    listening = True
+                    break
+                time.sleep(0.5)
+
+            if listening:
+                logs.append(f"port {self.proxy_port}: listening")
+            else:
+                errors += 1
+                logs.append(f"port {self.proxy_port}: not listening after 10s")
+
+            self._record_command(
+                "Fix WARP proxy",
+                f"warp-cli MASQUE + proxy :{self.proxy_port}",
+                0 if errors == 0 else 1,
+                "\n".join(logs),
+                "",
+                None,
+                time.monotonic() - t0,
+            )
             self.collector.invalidate_settings_cache()
-            self.add_activity("ok" if ok else "error", detail)
-            self.set_status(detail if ok else f"Fix proxy failed — press [o] for details", "ok" if ok else "error", 5.0)
+            if errors == 0:
+                self.add_activity("ok", f"WARP proxy fixed (MASQUE, :{self.proxy_port} listening)")
+                self.set_status(f"WARP proxy ready on :{self.proxy_port}", "ok", 5.0)
+            else:
+                self.add_activity("error", f"Fix proxy failed — {logs[-1]}")
+                self.set_status("Fix proxy failed — press [o] for details", "error", 7.0)
+                with self.lock:
+                    self.view = "output"
+                    self.scroll_offset = 0
+                    self._needs_full_clear = True
             self.refresh(force_egress=True)
 
         self._run_action_async(f"Fixing WARP proxy (:{self.proxy_port})", task)
@@ -652,12 +777,20 @@ class Dashboard:
                     ("keeper", ["sudo", "-n", "systemctl", "start", "opencode-unlimited-keeper.service"]),
                     ("guard", ["systemctl", "--user", "start", "opencode-unlimited-guard.service"]),
                 ):
-                    rc, out, err, run_err = run_cmd(argv, timeout=15.0)
-                    if rc == 0:
+                    rc, out, err, run_err = self.collector.runner(argv, timeout=15.0)
+                    if rc == 0 and not run_err:
                         logs.append(f"{label}: started")
                     else:
                         errors += 1
-                        logs.append(f"{label}: failed ({run_err or err.strip() or out.strip() or rc})")
+                        detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                        if "password is required" in detail.lower():
+                            detail = "sudo password required (configure /etc/sudoers.d/opencode-unlimited)"
+                        logs.append(f"{label}: failed ({detail})")
+            elif self.platform == "macos":
+                ok_ld, msg = launchd_load(self.paths, runner=self.collector.runner)
+                logs.append(msg)
+                if not ok_ld:
+                    errors += 1
             elif self.platform == "windows" and self.openhop_exe and self.openhop_exe.exists():
                 try:
                     subprocess.Popen([str(self.openhop_exe), "--tray"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -666,7 +799,8 @@ class Dashboard:
                     errors += 1
                     logs.append(str(exc))
             self._record_command("Start services", "start openhop services", 0 if errors == 0 else 1, "\n".join(logs), "", None, time.monotonic() - t0)
-            self.set_status("Services started" if errors == 0 else "Service start failed", "ok" if errors == 0 else "error", 5.0)
+            self.add_activity("ok" if errors == 0 else "error", logs[0] if logs else "Services started")
+            self.set_status("Services started" if errors == 0 else "Service start failed — press [o] for details", "ok" if errors == 0 else "error", 5.0)
             self.refresh(force_egress=True)
 
         self._run_action_async("Starting services", task)
@@ -684,21 +818,30 @@ class Dashboard:
                     ("guard", ["systemctl", "--user", "stop", "opencode-unlimited-guard.service"]),
                     ("keeper", ["sudo", "-n", "systemctl", "stop", "opencode-unlimited-keeper.service"]),
                 ):
-                    rc, out, err, run_err = run_cmd(argv, timeout=15.0)
-                    if rc == 0:
+                    rc, out, err, run_err = self.collector.runner(argv, timeout=15.0)
+                    if rc == 0 and not run_err:
                         logs.append(f"{label}: stopped")
                     else:
                         errors += 1
-                        logs.append(f"{label}: failed ({run_err or err.strip() or out.strip() or rc})")
+                        detail = (err.strip() or out.strip() or run_err or f"exit {rc}").splitlines()[0]
+                        if "password is required" in detail.lower():
+                            detail = "sudo password required (configure /etc/sudoers.d/opencode-unlimited)"
+                        logs.append(f"{label}: failed ({detail})")
+            elif self.platform == "macos":
+                ok_ld, msg = launchd_unload(self.paths, runner=self.collector.runner)
+                logs.append(msg)
+                if not ok_ld:
+                    errors += 1
             elif self.platform == "windows":
-                rc, _, err, run_err = run_cmd(["taskkill", "/F", "/IM", "openhop.exe"], timeout=10.0)
-                if rc != 0:
+                rc, _, err, run_err = self.collector.runner(["taskkill", "/F", "/IM", "openhop.exe"], timeout=10.0)
+                if rc != 0 or run_err:
                     errors += 1
                     logs.append(run_err or err.strip() or f"exit {rc}")
                 else:
                     logs.append("openhop.exe stopped")
             self._record_command("Stop services", "stop openhop services", 0 if errors == 0 else 1, "\n".join(logs), "", None, time.monotonic() - t0)
-            self.set_status("Services stopped" if errors == 0 else "Service stop failed", "ok" if errors == 0 else "error", 5.0)
+            self.add_activity("ok" if errors == 0 else "error", logs[0] if logs else "Services stopped")
+            self.set_status("Services stopped" if errors == 0 else "Service stop failed — press [o] for details", "ok" if errors == 0 else "error", 5.0)
             self.refresh(force_egress=False)
 
         self._run_action_async("Stopping services", task)
@@ -718,6 +861,67 @@ class Dashboard:
         self.scroll_offset = 0
         self._needs_full_clear = True
 
+    def action_open_diagnostics(self) -> None:
+        self.view = "diagnostics"
+        self.scroll_offset = 0
+        self._needs_full_clear = True
+        self._run_diagnostics_async()
+
+    def _run_diagnostics_async(self) -> None:
+        def task() -> None:
+            data = run_diagnostics(
+                self.paths,
+                proxy_host=self.proxy_host,
+                proxy_port=self.proxy_port,
+                timeout=float(self.config.get("diagnostics", "timeout", 10.0)),
+                endpoint_samples=int(self.config.get("diagnostics", "endpoint_samples", 3)),
+                runner=self.collector.runner,
+                fetcher=self.collector.egress_fetcher,
+            )
+            with self.lock:
+                self.diagnostics_data = data
+            overall = str(data.get("overall", "unknown"))
+            level = "ok" if overall == "ok" else ("warn" if overall == "warn" else "error")
+            self.add_activity(level, f"Diagnostics finished: {overall}")
+            self.set_status(f"Diagnostics: {overall}", level, 5.0)
+
+        self._run_action_async("Running diagnostics", task)
+
+    def action_export_report(self) -> None:
+        def task() -> None:
+            t0 = time.monotonic()
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            out_path = self.paths.state_dir / f"sethop-report-{stamp}.zip"
+            snap = self.collector.last_snapshot.to_dict() if self.collector.last_snapshot else None
+            res = build_report(
+                self.paths,
+                output_path=out_path,
+                config=self.config,
+                snapshot=snap,
+                diagnostics_data=self.diagnostics_data,
+                include_logs=True,
+            )
+            lines = [
+                f"Report saved: {res['path']}",
+                f"Format: {res['format']} ({len(res['files'])} files)",
+                "Uploaded: false (never uploaded automatically)",
+                "Redacted:",
+                *[f"  - {item}" for item in res["privacy"]["redacted_fields"]],
+            ]
+            self._record_command(
+                "Export redacted report",
+                "sethop report",
+                0,
+                "\n".join(lines),
+                "",
+                None,
+                time.monotonic() - t0,
+            )
+            self.add_activity("ok", f"Report exported -> {out_path.name}")
+            self.set_status(f"Report saved: {out_path}", "ok", 7.0)
+
+        self._run_action_async("Exporting redacted report", task)
+
     def action_open_help(self) -> None:
         self.view = "help"
         self.scroll_offset = 0
@@ -734,6 +938,14 @@ class Dashboard:
     def action_copy(self) -> None:
         if self.view == "output" and self.last_command is not None:
             text = self.last_command.output
+        elif self.view == "diagnostics" and self.diagnostics_data is not None:
+            cmd = None
+            for check in self.diagnostics_data.get("checks", []):
+                if isinstance(check, dict) and isinstance(check.get("data"), dict):
+                    cmd = check["data"].get("apply_command")
+                    if cmd:
+                        break
+            text = str(cmd) if cmd else json.dumps(self.diagnostics_data, indent=2, sort_keys=True)
         elif self.view == "logs":
             text = "\n".join(self.log_tail_lines if self.logs_tab == "opencode" else [f"{e.timestamp} {e.level} {e.message}" for e in self.activity])
         else:
@@ -809,6 +1021,8 @@ class Dashboard:
                 self.scroll_offset = 10**6
             elif ch == self.keymap.get("copy", "y"):
                 self.action_copy()
+            elif self.view == "diagnostics" and ch == self.keymap.get("report", "E"):
+                self.action_export_report()
             elif self.view == "logs" and ch == self.keymap.get("search", "/"):
                 self.search_active = True
                 self.search_query = ""
@@ -824,7 +1038,10 @@ class Dashboard:
                 self.scroll_offset = 0
                 self._needs_full_clear = True
             elif low == self.keymap.get("refresh", "r"):
-                self.action_refresh()
+                if self.view == "diagnostics":
+                    self._run_diagnostics_async()
+                else:
+                    self.action_refresh()
             return
 
         # Main view navigation
@@ -854,6 +1071,10 @@ class Dashboard:
             self.action_hop()
         elif action_name == "doctor":
             self.action_doctor()
+        elif action_name == "diagnostics":
+            self.action_open_diagnostics()
+        elif action_name == "report":
+            self.action_export_report()
         elif action_name == "toggle":
             self.action_toggle()
         elif action_name == "connect":

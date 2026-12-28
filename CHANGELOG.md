@@ -2,6 +2,18 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.6.1] - 2026-12-29
+
+### Added
+- In-TUI deep diagnostics view (`[D]` / `Diag`) displaying read-only firewall, DNS/IPv6 leak, TLS, and endpoint benchmark checks with `[y]` copy for manual endpoint command.
+- In-TUI redacted report export (`[E]` / `Report`) saving a `.zip` bundle to `state_dir` without uploading.
+- Action bar buttons for `Diag` and `Report`, and help screen updates.
+
+### Fixed
+- Wired manual TUI `action_hop()` to `run_verified_hop()` with retry backoff and burnt `/64` prefix rejection.
+- Restored macOS `launchd` (`launchctl bootstrap`/`bootout` with legacy fallback) in TUI `action_start_services()` / `action_stop_services()`.
+- Restored stopping `warp-taskbar.service` on Linux and the 10s proxy-port listening verification loop in TUI `action_fix_proxy()`.
+
 ## [1.6.0] - 2026-12-29
 
 ### Added

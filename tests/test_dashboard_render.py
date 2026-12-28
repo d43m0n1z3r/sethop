@@ -128,12 +128,32 @@ class DashboardRenderTests(unittest.TestCase):
         self.assertIn("203.0.113.10", plain_once)
         self.assertIn("● unlimited", plain_once)
 
-        for view in ("logs", "analytics", "output", "help"):
+        for view in ("logs", "analytics", "diagnostics", "output", "help"):
             s = _fake_state()
             s.view = view
             s.logs_tab = "opencode"
             s.search_query = "quota"
             s.follow_tail = False
+            s.diagnostics_data = {
+                "overall": "ok",
+                "checks": [
+                    {
+                        "name": "firewall",
+                        "status": "ok",
+                        "detail": "ipv4: 2 rules, ipv6: 2 rules",
+                        "latency_ms": None,
+                        "hint": "",
+                    },
+                    {
+                        "name": "endpoint_benchmark",
+                        "status": "ok",
+                        "detail": "best endpoint 162.159.193.10:2408",
+                        "latency_ms": 14,
+                        "hint": "Apply manually if desired",
+                        "data": {"apply_command": "sudo warp-cli tunnel endpoint set 162.159.193.10:2408"},
+                    },
+                ],
+            }
             lines = render_frame(s, 84, 24)
             joined = "\n".join(strip_ansi(ln) for ln in lines)
             if view == "logs":
@@ -142,10 +162,91 @@ class DashboardRenderTests(unittest.TestCase):
             elif view == "analytics":
                 self.assertIn("Analytics & trends", joined)
                 self.assertIn("13h 05m 00s", joined)
+            elif view == "diagnostics":
+                self.assertIn("Deep diagnostics", joined)
+                self.assertIn("Overall: OK", joined)
+                self.assertIn("firewall", joined)
+                self.assertIn("sudo warp-cli tunnel endpoint set 162.159.193.10:2408", joined)
             elif view == "output":
                 self.assertIn("all good", joined)
             elif view == "help":
                 self.assertIn("Help & diagnostics", joined)
+                self.assertIn("Diagnostics", joined)
+
+    def test_default_keymap_has_no_collisions_and_tui_regressions_fixed(self) -> None:
+        import time
+        from sethop.config import DEFAULT_KEYMAP
+        from sethop.dashboard.app import Dashboard
+
+        km, warns = build_keymap(DEFAULT_KEYMAP)
+        self.assertEqual(warns, [])
+        self.assertEqual(km["diagnostics"], "D")
+        self.assertEqual(km["report"], "E")
+
+        # macOS launchd start/stop path restored in Dashboard.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            paths = make_paths(root, platform="macos")
+            paths.launchd_plist.parent.mkdir(parents=True, exist_ok=True)
+            paths.launchd_plist.write_text("<plist/>", encoding="utf-8")
+            calls = []
+
+            def mac_runner(argv, timeout=10.0, env=None):
+                calls.append(list(argv))
+                if argv[:2] == ["launchctl", "print"]:
+                    return 1, "", "not loaded", None
+                return 0, "", "", None
+
+            cfg = load_config(paths=paths, env={})
+            col = Collector(paths=paths, config=cfg, env={"PATH": ""}, runner=mac_runner, acquire_lock=True)
+            dash = Dashboard(collector=col)
+            try:
+                dash.action_start_services()
+                deadline = time.monotonic() + 3.0
+                while dash.busy_action and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(any(c[:2] == ["launchctl", "bootstrap"] for c in calls), calls)
+
+                # action_fix_proxy stops warp-taskbar on Linux and verifies port listening.
+                lpaths = make_paths(root / "linux", platform="linux")
+                fakebin = root / "linux" / "bin"
+                fakebin.mkdir(parents=True)
+                warp = fakebin / "warp-cli"
+                warp.write_text("#!/bin/sh\n", encoding="utf-8")
+                warp.chmod(0o755)
+                lcalls = []
+
+                def linux_runner(argv, timeout=10.0, env=None):
+                    lcalls.append(list(argv))
+                    return 0, "ok", "", None
+
+                lcfg = load_config(paths=lpaths, env={"PATH": str(fakebin)})
+                lcol = Collector(
+                    paths=lpaths,
+                    config=lcfg,
+                    env={"PATH": str(fakebin)},
+                    runner=linux_runner,
+                    connector=lambda addr, to: None,
+                    egress_fetcher=lambda *a: ("ip=198.51.100.5\nwarp=on\n", 10),
+                    acquire_lock=True,
+                )
+                ldash = Dashboard(collector=lcol)
+                try:
+                    ldash.action_fix_proxy()
+                    deadline = time.monotonic() + 3.0
+                    while ldash.busy_action and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(
+                        any("warp-taskbar.service" in " ".join(c) for c in lcalls),
+                        lcalls,
+                    )
+                    self.assertIn("listening", ldash.last_command.output)
+                finally:
+                    ldash.close()
+                    lcol.close()
+            finally:
+                dash.close()
+                col.close()
 
     def test_keymap_collision_clipboard_and_mouse(self) -> None:
         km, warns = build_keymap({"hop": "d", "doctor": "d"})

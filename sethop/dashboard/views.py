@@ -111,6 +111,7 @@ class RenderState:
     snapshot_mode: bool = False
     read_only: bool = False
     stats: Dict[str, Any] = field(default_factory=dict)
+    diagnostics_data: Optional[Dict[str, Any]] = None
     paths_summary: List[Tuple[str, Optional[Path]]] = field(default_factory=list)
     keymap: Dict[str, str] = field(default_factory=dict)
     hit_boxes: List[HitBox] = field(default_factory=list)
@@ -613,24 +614,73 @@ def render_analytics_view(s: RenderState, width: int, height: int) -> List[str]:
     return lines
 
 
+def render_diagnostics_view(s: RenderState, width: int, height: int) -> List[str]:
+    st = theme.style
+    lines = render_header(s, width)
+    lines.append("")
+    body_h = max(8, height - 8)
+    diag = s.diagnostics_data
+    if not diag:
+        body = [st("Running read-only diagnostics (firewall, leak, TLS, endpoints)…", "fg_muted")]
+        meta = ""
+    else:
+        overall = str(diag.get("overall", "unknown"))
+        ov_color = {"ok": "ok", "warn": "warn", "fail": "err"}.get(overall, "fg_muted")
+        meta = f"{overall}"
+        body = [st(f"Overall: {overall.upper()}", ov_color, "bold"), ""]
+        for check in diag.get("checks", []):
+            if not isinstance(check, dict):
+                continue
+            status = str(check.get("status", "unknown"))
+            icon, color = {
+                "ok": ("●", "ok"),
+                "warn": ("◐", "warn"),
+                "fail": ("✕", "err"),
+                "skip": ("–", "fg_muted"),
+            }.get(status, ("?", "fg_muted"))
+            lat = f" ({check['latency_ms']}ms)" if check.get("latency_ms") is not None else ""
+            header = f"{st(icon, color)} {pad_ansi(st(str(check.get('name', '')), 'fg_bright', 'bold'), 19)} {st(status + lat, color)}"
+            body.append(header)
+            detail = str(check.get("detail", ""))
+            if detail:
+                for wl in wrap_plain(detail, max(16, width - 8)):
+                    body.append("    " + st(wl, "fg_sec"))
+            hint = str(check.get("hint", ""))
+            if hint:
+                for wl in wrap_plain(f"hint: {hint}", max(16, width - 8)):
+                    body.append("    " + st(wl, "fg_muted"))
+            data = check.get("data") if isinstance(check.get("data"), dict) else {}
+            if data.get("apply_command"):
+                body.append("    " + st(f"manual: {data['apply_command']}", "accent"))
+            body.append("")
+    lines.extend(render_scrollable_box(s, "Deep diagnostics", body, width, body_h, right_meta=meta))
+    lines.append("")
+    lines.append(st("─" * width, "border"))
+    s.hit_boxes.append(HitBox(len(lines) + 1, 1, width, "back"))
+    lines.append(pad_ansi(st("Scroll · [r] re-run · [y] copy · [E] export report · [Esc/q] back", "fg_muted"), width))
+    return lines
+
+
 def render_help_view(s: RenderState, width: int, height: int) -> List[str]:
     st = theme.style
     lines = render_header(s, width)
     lines.append("")
     km = s.keymap
     controls = [
-        (km.get("hop", "h"), "Hop — force a fresh IP / identity"),
-        (km.get("doctor", "d"), "Doctor — run health check and inspect output"),
+        (km.get("hop", "h"), "Hop — verified IP rotation with burnt-prefix retry"),
+        (km.get("doctor", "d"), "Doctor — run upstream openhop health script"),
+        (km.get("diagnostics", "D"), "Diagnostics — firewall, leak, TLS & endpoint checks"),
+        (km.get("report", "E"), "Export redacted diagnostics bundle (.zip)"),
         (km.get("toggle", "t"), "Toggle — switch between unlimited and account mode"),
         (f"{km.get('connect', 'c')} / {km.get('disconnect', 's')}", "Connect / disconnect Cloudflare WARP"),
-        (km.get("fix_proxy", "f"), "Fix proxy — switch WARP to MASQUE proxy :40000"),
+        (km.get("fix_proxy", "f"), "Fix proxy — stop taskbar & switch WARP to MASQUE :40000"),
         (f"{km.get('start_services', '1')} / {km.get('stop_services', '0')}", "Start / stop openhop background services"),
         (km.get("refresh", "r"), "Refresh all status checks and egress IP"),
         (km.get("pause", "p"), "Pause / resume auto-refresh timer"),
         (km.get("logs", "l"), "Open Activity & OpenCode logs (/ search, F follow)"),
         (km.get("analytics", "a"), "Open analytics view (sparklines, trends, reset)"),
         (km.get("output", "o"), "View output from the last command"),
-        (km.get("copy", "y"), "Copy egress IP / last output to clipboard"),
+        (km.get("copy", "y"), "Copy egress IP / endpoint cmd / output to clipboard"),
         ("Tab / [ ]", "Cycle action focus / panel focus border"),
         ("? / Esc / q", "Toggle help / close overlay / quit"),
     ]
@@ -662,6 +712,7 @@ __all__ = [
     "render_action_bar",
     "render_activity_panel",
     "render_analytics_view",
+    "render_diagnostics_view",
     "render_header",
     "render_help_view",
     "render_logs_view",

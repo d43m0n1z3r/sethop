@@ -7,6 +7,7 @@ from typing import List
 from .views import (
     RenderState,
     render_analytics_view,
+    render_diagnostics_view,
     render_header,
     render_help_view,
     render_logs_view,
@@ -29,6 +30,8 @@ def render_frame(state: RenderState, width: int, height: int) -> List[str]:
         return render_logs_view(state, width, height)
     if state.view == "analytics":
         return render_analytics_view(state, width, height)
+    if state.view == "diagnostics":
+        return render_diagnostics_view(state, width, height)
     if state.view == "help":
         return render_help_view(state, width, height)
     return render_main_view(state, width, height)
