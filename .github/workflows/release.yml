@@ -21,6 +21,7 @@ jobs:
 
       - name: Verify release metadata and tests
         run: |
+          python3 -m pip install --upgrade pip pytest
           python3 scripts/generate_release.py --check
           python3 -m compileall -q sethop dashboard tests scripts
           python3 -m pytest -q
