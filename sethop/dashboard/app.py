@@ -1149,6 +1149,7 @@ class Dashboard:
                 endpoint_samples=int(self.config.get("diagnostics", "endpoint_samples", 3)),
                 runner=self.collector.runner,
                 fetcher=self.collector.egress_fetcher,
+                warp_mode=self.warp_mode,
             )
             with self.lock:
                 self.diagnostics_data = data

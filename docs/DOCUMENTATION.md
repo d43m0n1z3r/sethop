@@ -1310,4 +1310,4 @@ sethop report --output sethop-report.zip --redact-ips partial
 
 ---
 
-*Last updated: December 2026 (sethop v1.6.5)*
+*Last updated: December 2026 (sethop v1.6.6)*

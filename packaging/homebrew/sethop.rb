@@ -3,7 +3,7 @@ class Sethop < Formula
 
   desc "Cross-platform installer, mode switcher, and terminal dashboard for openhop"
   homepage "https://github.com/d43m0n1z3r/sethop"
-  url "https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.5/sethop-1.6.5.tar.gz"
+  url "https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.6/sethop-1.6.6.tar.gz"
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
   license "MIT"
 

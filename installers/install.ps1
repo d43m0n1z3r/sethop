@@ -78,7 +78,7 @@ $shareDir = "$env:LOCALAPPDATA\sethop"
 $openhopExe = "$shareDir\openhop.exe"
 $repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
 $openhopUrl = "https://openhop.cfd/download/openhop.exe"
-$SethopReleaseJsonSha256 = "33094bcfd99a65c1e73ecc7c61a6e4298d526659e4000e5d612e906c2fa6015c"
+$SethopReleaseJsonSha256 = "2343e5cb052e4bce5ede93c7d2d505968de495541eb6dbcc28c768176777be79"
 
 $skipRouting = $Account -or $NoWarp
 $modeLabel = if ($Account) { "account" } elseif ($NoWarp) { "no-warp" } else { "unlimited" }

@@ -2,6 +2,11 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.6.6] - 2026-12-29
+
+### Fixed
+- `sethop/diagnostics.py`: skip `OUC_LEAKGUARD` check with an informational message in `WarpProxy` mode or when `/etc/opencode-unlimited-vps.flag` is present (matching upstream `warp-keeper.sh`, which intentionally removes/skips `OUC_LEAKGUARD` outside full TUN `warp` mode).
+
 ## [1.6.5] - 2026-12-29
 
 ### Fixed

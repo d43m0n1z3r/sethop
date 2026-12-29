@@ -88,8 +88,15 @@ def check_firewall(
     runner: RunnerFn = run_cmd,
     env: Optional[Mapping[str, str]] = None,
     timeout: float = 5.0,
+    warp_mode: str = "",
 ) -> DiagnosticResult:
-    """Inspect OUC_LEAKGUARD via exact allow-listed iptables/ip6tables -nL calls."""
+    """Inspect firewall state across Linux, macOS, and Windows.
+
+    On Linux, upstream openhop's ``warp-keeper.sh`` intentionally installs the
+    ``OUC_LEAKGUARD`` iptables chain ONLY in full TUN (``warp``) mode and when
+    not running on a VPS (``/etc/opencode-unlimited-vps.flag``). In ``WarpProxy``
+    or VPS mode the chain is intentionally absent.
+    """
     if paths.platform == "macos":
         rc, out, err, run_err = _call_runner(runner, ["pfctl", "-s", "info"], timeout)
         if run_err:
@@ -142,6 +149,33 @@ def check_firewall(
             name="firewall",
             status="skip",
             detail=f"not applicable on {paths.platform}",
+        )
+
+    # Check if running in VPS or WarpProxy mode where openhop intentionally skips OUC_LEAKGUARD.
+    if paths.vps_flag.exists():
+        return DiagnosticResult(
+            name="firewall",
+            status="skip",
+            detail="OUC_LEAKGUARD intentionally disabled on VPS mode",
+            data={"mode": "vps"},
+        )
+
+    detected_mode = (warp_mode or "").strip().lower()
+    if not detected_mode:
+        warp_bin = find_warp_cli(env)
+        if warp_bin:
+            s_rc, s_out, _, s_err = _call_runner(runner, [warp_bin, "--accept-tos", "settings"], min(timeout, 3.0))
+            if not s_err and s_rc == 0 and s_out:
+                m_mode = re.search(r"Mode:\s*(\S+)", s_out, re.IGNORECASE)
+                if m_mode:
+                    detected_mode = m_mode.group(1).strip().lower()
+
+    if "proxy" in detected_mode:
+        return DiagnosticResult(
+            name="firewall",
+            status="skip",
+            detail="not used in WarpProxy mode (OUC_LEAKGUARD is only installed in TUN/warp mode)",
+            data={"warp_mode": detected_mode},
         )
 
     iptables_bin = find_iptables(env)
@@ -612,10 +646,11 @@ def run_diagnostics(
     tls_prober: Optional[Callable[[str, int, str, int, float], Dict[str, Any]]] = None,
     endpoint_prober: Optional[Callable[[str, float], Optional[float]]] = None,
     env: Optional[Mapping[str, str]] = None,
+    warp_mode: str = "",
 ) -> Dict[str, Any]:
     """Run all read-only diagnostic checks and return a structured report dict."""
     checks: List[DiagnosticResult] = [
-        check_firewall(paths, runner=runner, env=env, timeout=min(timeout, 6.0)),
+        check_firewall(paths, runner=runner, env=env, timeout=min(timeout, 6.0), warp_mode=warp_mode),
         check_dns_ipv6_leak(
             proxy_host=proxy_host,
             proxy_port=proxy_port,

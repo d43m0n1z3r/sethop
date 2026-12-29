@@ -35,7 +35,7 @@ class DiagnosticsTests(unittest.TestCase):
                 "DROP       all  --  0.0.0.0/0            0.0.0.0/0\n"
             )
             runner = MockRunner(handler=lambda argv: (0, ok_out, "", None))
-            res = check_firewall(paths, runner=runner, env={"PATH": ""})
+            res = check_firewall(paths, runner=runner, env={"PATH": ""}, warp_mode="warp")
             self.assertEqual(res.status, "ok")
             self.assertEqual(res.data["ipv4"]["rules"], 2)
             self.assertEqual(res.data["ipv6"]["rules"], 2)
@@ -82,6 +82,19 @@ class DiagnosticsTests(unittest.TestCase):
             res_inactive = check_firewall(paths, runner=MockRunner(handler=_inactive_handler), env={"PATH": ""})
             self.assertEqual(res_inactive.status, "warn")
             self.assertIn("keeper: inactive", res_inactive.detail)
+
+            # WarpProxy mode intentionally skips OUC_LEAKGUARD (matches upstream warp-keeper.sh).
+            res_proxy = check_firewall(paths, runner=runner, env={"PATH": ""}, warp_mode="warpproxy")
+            self.assertEqual(res_proxy.status, "skip")
+            self.assertIn("WarpProxy", res_proxy.detail)
+
+            # VPS flag intentionally skips OUC_LEAKGUARD.
+            paths.vps_flag.parent.mkdir(parents=True, exist_ok=True)
+            paths.vps_flag.write_text("1\n", encoding="utf-8")
+            res_vps = check_firewall(paths, runner=runner, env={"PATH": ""})
+            self.assertEqual(res_vps.status, "skip")
+            self.assertIn("VPS", res_vps.detail)
+            paths.vps_flag.unlink()
 
             # Empty chain reported as fail.
             empty_out = (

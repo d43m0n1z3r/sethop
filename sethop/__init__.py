@@ -1,6 +1,6 @@
 """sethop — cross-platform installer, mode switcher and dashboard for openhop."""
 
-__version__ = "1.6.5"
+__version__ = "1.6.6"
 
 # Pinned upstream openhop revision and archive metadata. Kept in sync with
 # release.json (enforced by tests).

@@ -1,11 +1,11 @@
 {
-  "version": "1.6.5",
+  "version": "1.6.6",
   "description": "Cross-platform installer, mode switcher, and terminal dashboard for openhop",
   "homepage": "https://github.com/d43m0n1z3r/sethop",
   "license": "MIT",
-  "url": "https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.5/sethop-1.6.5.zip",
+  "url": "https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.6/sethop-1.6.6.zip",
   "hash": "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS",
-  "extract_dir": "sethop-1.6.5",
+  "extract_dir": "sethop-1.6.6",
   "suggest": {
     "Python 3": "main/python"
   },

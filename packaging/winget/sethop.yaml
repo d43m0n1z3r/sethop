@@ -1,5 +1,5 @@
 PackageIdentifier: d43m0n1z3r.sethop
-PackageVersion: 1.6.5
+PackageVersion: 1.6.6
 PackageLocale: en-US
 Publisher: d43m0n1z3r
 PackageName: sethop
@@ -10,7 +10,7 @@ Installers:
   - Architecture: neutral
     InstallerType: zip
     NestedInstallerType: portable
-    InstallerUrl: https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.5/sethop-1.6.5.zip
+    InstallerUrl: https://github.com/d43m0n1z3r/sethop/releases/download/v1.6.6/sethop-1.6.6.zip
     InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS
 ManifestType: singleton
-ManifestVersion: 1.6.5
+ManifestVersion: 1.6.6
