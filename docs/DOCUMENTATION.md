@@ -1384,7 +1384,7 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Release metadata copy | `%LOCALAPPDATA%\sethop\release.json` | `~/.local/share/sethop/release.json` | `~/.local/share/sethop/release.json` |
 | sethop config | `%APPDATA%\sethop\config.toml` | `~/.config/sethop/config.toml` | `~/.config/sethop/config.toml` |
 | sethop history / state / lock | `%LOCALAPPDATA%\sethop\{history.jsonl,state.json,writer.lock}` | `~/.local/state/sethop/{history.jsonl,state.json,writer.lock}` | `~/.local/state/sethop/{history.jsonl,state.json,writer.lock}` |
-| sethop web & guard state | `%LOCALAPPDATA%\sethop\{web.json,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.log,guard.json}` |
+| sethop web & guard state | `%LOCALAPPDATA%\sethop\{web.json,web.token,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}` |
 | OpenCode DB (read-only) | `%LOCALAPPDATA%\opencode\opencode.db` | `~/.local/share/opencode/opencode.db` | `~/.local/share/opencode/opencode.db` |
 | Install manifest | `%LOCALAPPDATA%\sethop\install-manifest.json` | `~/.local/state/sethop/install-manifest.json` | `~/.local/state/sethop/install-manifest.json` |
 | Installer log | — | `~/.local/state/sethop/install.log` | `~/.local/state/sethop/install.log` |

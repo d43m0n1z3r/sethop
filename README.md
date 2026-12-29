@@ -249,7 +249,7 @@ sethop web --foreground
 - **No duplicate servers or lock warnings:** Re-running `sethop web` detects the live background instance, prints its existing URL, and exits cleanly without acquiring `writer.lock`.
 - **Full TUI parity:** `overview`, `analytics` (24h quota-hit bar chart, hop median/p95/success rate, burnt blocks, reset countdown, **Usage tracking** card with 7d/30d selector, token/session/cost KPIs, daily token bar chart, and top models), `logs` (search, follow-tail, copy), `diagnostics` (mode-aware firewall, leak, TLS, endpoint benchmark + copyable command), `output`, redacted `.zip` report download, native guard start/stop toggle, 4 themes, CRT scanline toggle, confirm modals, masked sudo password modal (Linux/macOS), and in-page **stop** button.
 - **Offline & cross-platform:** Pure Python stdlib (`ThreadingHTTPServer` + SSE) and vanilla HTML/CSS/JS bundled under `sethop/web/`. Works on Linux, macOS, and Windows with no Node/npm build step.
-- **Security:** Binds `127.0.0.1:9190` only by default, exchanges a per-session random token into an `HttpOnly; SameSite=Strict` cookie, validates `Origin` on `POST` (including `/api/action/shutdown`), exposes only `GET /api/health` unauthenticated, and never stores passwords or webhook secrets.
+- **Security:** Binds `127.0.0.1:9190` only by default, persists a per-user random auth token in `state_dir/web.token` (`0600` on POSIX) exchanged into a 30-day (`Max-Age=2592000`) `HttpOnly; SameSite=Strict` cookie so browser tabs survive restarts, validates `Origin` on `POST` (including `/api/action/shutdown`), exposes only `GET /api/health` unauthenticated, and never stores passwords or webhook secrets.
 
 ---
 
@@ -357,7 +357,7 @@ flowchart LR
 | Config file | `~/.config/sethop/config.toml` | `~/.config/sethop/config.toml` | `%APPDATA%\sethop\config.toml` |
 | History store | `~/.local/state/sethop/history.jsonl` | `~/.local/state/sethop/history.jsonl` | `%LOCALAPPDATA%\sethop\history.jsonl` |
 | Collector state & lock | `~/.local/state/sethop/{state.json,writer.lock}` | `~/.local/state/sethop/{state.json,writer.lock}` | `%LOCALAPPDATA%\sethop\{state.json,writer.lock}` |
-| Web & guard daemon state | `~/.local/state/sethop/{web.json,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.log,guard.json}` | `%LOCALAPPDATA%\sethop\{web.json,web.log,guard.json}` |
+| Web & guard daemon state | `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}` | `%LOCALAPPDATA%\sethop\{web.json,web.token,web.log,guard.json}` |
 | OpenCode DB (read-only) | `~/.local/share/opencode/opencode.db` | `~/.local/share/opencode/opencode.db` | `%LOCALAPPDATA%\opencode\opencode.db` |
 | Installer log | `~/.local/state/sethop/install.log` | `~/.local/state/sethop/install.log` | — |
 | Legacy dashboard state | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` | `%LOCALAPPDATA%\sethop\dashboard-state.json` |

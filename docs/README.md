@@ -717,7 +717,7 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 - sethop core / CLI / dashboard / web UI: `%LOCALAPPDATA%\sethop\`
 - Config: `%APPDATA%\sethop\config.toml`
 - History & collector state: `%LOCALAPPDATA%\sethop\{history.jsonl,state.json,writer.lock}`
-- Web & guard daemon state: `%LOCALAPPDATA%\sethop\{web.json,web.log,guard.json}`
+- Web & guard daemon state: `%LOCALAPPDATA%\sethop\{web.json,web.token,web.log,guard.json}`
 - OpenCode DB (read-only): `%LOCALAPPDATA%\opencode\opencode.db`
 - Install manifest: `%LOCALAPPDATA%\sethop\install-manifest.json`
 - WARP: `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\`
@@ -729,7 +729,7 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 - CLI launchers: `~/.local/bin/sethop`, `~/.local/bin/sethop-dash`
 - Config: `~/.config/sethop/config.toml`
 - History, collector state, lock & install log: `~/.local/state/sethop/{history.jsonl,state.json,writer.lock,install.log}`
-- Web & guard daemon state: `~/.local/state/sethop/{web.json,web.log,guard.json}`
+- Web & guard daemon state: `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}`
 - OpenCode DB (read-only): `~/.local/share/opencode/opencode.db`
 - Install manifest: `~/.local/state/sethop/install-manifest.json`
 - Legacy dashboard state (migrated once): `~/.local/state/sethop-dash/state.json`
@@ -743,7 +743,7 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 - sethop core / dashboard / web UI / wrappers: `~/.local/share/sethop/`
 - Config: `~/.config/sethop/config.toml`
 - History, collector state, lock & install log: `~/.local/state/sethop/{history.jsonl,state.json,writer.lock,install.log}`
-- Web & guard daemon state: `~/.local/state/sethop/{web.json,web.log,guard.json}`
+- Web & guard daemon state: `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}`
 - OpenCode DB (read-only): `~/.local/share/opencode/opencode.db`
 - Install manifest: `~/.local/state/sethop/install-manifest.json`
 - WARP: `/usr/local/bin/warp-cli` or `/opt/homebrew/bin/warp-cli`
