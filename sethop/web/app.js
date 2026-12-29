@@ -68,7 +68,10 @@
       v.classList.toggle("is-active", show);
       v.hidden = !show;
     });
-    if (name === "analytics") loadStats();
+    if (name === "analytics") {
+      loadStats();
+      loadUsage();
+    }
     if (name === "logs") loadLogs();
   };
 
@@ -164,6 +167,29 @@
       : "no quota hits detected";
 
     $("#heal-meta").textContent = payload.heal_enabled ? "auto-heal on" : "auto-heal off";
+
+    // Native Guard status pill & toggle button
+    const gd = payload.guard_daemon || {};
+    const guardRunning = Boolean(gd.running);
+    const guardPill = $("#guard-pill");
+    if (guardPill) {
+      guardPill.textContent = guardRunning ? `guard: on (pid ${gd.pid || "?"})` : "guard: off";
+      guardPill.className = guardRunning ? "pill pill-ok" : "pill";
+    }
+    const guardBtn = $("#btn-guard-toggle");
+    if (guardBtn) {
+      if (guardRunning) {
+        guardBtn.textContent = "guard stop";
+        guardBtn.dataset.action = "guard_stop";
+        guardBtn.dataset.confirm = "Stop the fast native Python quota guard?";
+        guardBtn.classList.add("btn-danger");
+      } else {
+        guardBtn.textContent = "guard start";
+        guardBtn.dataset.action = "guard_start";
+        delete guardBtn.dataset.confirm;
+        guardBtn.classList.remove("btn-danger");
+      }
+    }
 
     // Activity feed
     const act = payload.activity || [];
@@ -276,6 +302,68 @@
     } catch { /* ignore transient error */ }
   };
 
+  const fmtCompact = (n) => {
+    const v = Number(n || 0);
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+    return String(Math.round(v));
+  };
+
+  const loadUsage = async () => {
+    const sel = $("#usage-days-select");
+    const days = sel ? sel.value : "7";
+    try {
+      const res = await fetch(`/api/usage?days=${encodeURIComponent(days)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const oc = data.opencode || {};
+      const win = oc.window || {};
+      const today = oc.today || {};
+      const rt = data.routing || {};
+      const eff = data.efficiency || {};
+
+      $("#us-tokens-total").textContent = oc.available ? fmtCompact(win.tokens_total) : "—";
+      $("#us-tokens-today").textContent = oc.available ? `today ${fmtCompact(today.tokens_total)}` : "no opencode.db";
+      $("#us-sessions").textContent = oc.available ? String(win.sessions || 0) : "—";
+      $("#us-messages").textContent = oc.available ? `${win.messages || 0} msgs` : "—";
+      $("#us-tok-hop").textContent = eff.tokens_per_hop != null ? fmtCompact(eff.tokens_per_hop) : "—";
+      $("#us-unique-ips").textContent = `${rt.unique_egress_ips || 0} unique IPs / ${rt.unique_prefixes || 0} /64s`;
+      $("#us-cost").textContent = oc.available ? `$${Number(win.cost_usd || 0).toFixed(2)}` : "—";
+      const coloKeys = Object.keys(rt.colos || {});
+      $("#us-colos").textContent = coloKeys.length ? `colos ${coloKeys.slice(0, 4).join(", ")}` : "colos —";
+
+      const perDay = oc.per_day || {};
+      const dayKeys = Object.keys(perDay).sort();
+      const vals = dayKeys.map((k) => Number((perDay[k] && perDay[k].tokens) || 0));
+      const maxV = Math.max(1, ...vals);
+      const axisStart = $("#us-axis-start");
+      if (axisStart) axisStart.textContent = dayKeys.length ? dayKeys[0] : "—";
+      const chart = $("#usage-chart");
+      if (chart) {
+        chart.innerHTML = dayKeys.map((k, idx) => {
+          const v = vals[idx];
+          const pct = v > 0 ? Math.max(8, Math.round((v / maxV) * 100)) : 2;
+          return `<div class="bar-col" title="${esc(k)}: ${v.toLocaleString()} tokens"><span class="bar-fill ${v === 0 ? "is-zero" : ""}" style="height:${pct}%"></span></div>`;
+        }).join("");
+      }
+
+      const modelsEl = $("#usage-models");
+      const models = oc.models || [];
+      if (modelsEl) {
+        modelsEl.innerHTML = models.length
+          ? models.map((m) => `
+              <div class="usage-row">
+                <span class="svc-name truncate" title="${esc(m.model)}">${esc(m.model)}</span>
+                <span class="pill">${esc(fmtCompact(m.tokens_total))} tok</span>
+                <span class="muted truncate">${esc(m.sessions)} sess · $${Number(m.cost_usd || 0).toFixed(4)}</span>
+              </div>
+            `).join("")
+          : '<p class="empty-note">no model usage data yet</p>';
+      }
+    } catch { /* ignore transient error */ }
+  };
+
   const loadLogs = async () => {
     const q = encodeURIComponent($("#log-search").value || "");
     try {
@@ -308,6 +396,16 @@
         $("#status-banner").className = "status-banner level-error";
       }
       if (name === "diagnostics") setView("diagnostics");
+      if (name === "shutdown" && res.ok) {
+        if (sse) {
+          sse.close();
+          sse = null;
+        }
+        $("#sync-state").textContent = "stopped";
+        $("#sync-state").className = "sync-state is-paused";
+        $("#status-text").textContent = "Web server stopped — you may close this tab.";
+        $("#status-banner").className = "status-banner level-warn";
+      }
       return data;
     } catch (err) {
       $("#status-text").textContent = `request failed: ${err}`;
@@ -371,7 +469,11 @@
   });
   $("#btn-copy-logs").addEventListener("click", () => copyText($("#log-viewer").textContent));
   $("#btn-copy-output").addEventListener("click", () => copyText($("#out-body").textContent));
-  $("#btn-refresh-stats").addEventListener("click", loadStats);
+  $("#btn-refresh-stats").addEventListener("click", () => { loadStats(); loadUsage(); });
+  const btnRefUsage = $("#btn-refresh-usage");
+  if (btnRefUsage) btnRefUsage.addEventListener("click", loadUsage);
+  const selUsageDays = $("#usage-days-select");
+  if (selUsageDays) selUsageDays.addEventListener("change", loadUsage);
   $("#btn-follow").addEventListener("click", (ev) => {
     followTail = !followTail;
     ev.currentTarget.textContent = `follow: ${followTail ? "on" : "off"}`;

@@ -135,6 +135,18 @@ class Paths:
         return self.state_dir / "writer.lock"
 
     @property
+    def web_state_file(self) -> Path:
+        return self.state_dir / "web.json"
+
+    @property
+    def web_log_file(self) -> Path:
+        return self.state_dir / "web.log"
+
+    @property
+    def guard_daemon_file(self) -> Path:
+        return self.state_dir / "guard.json"
+
+    @property
     def install_log_file(self) -> Path:
         return self.state_dir / "install.log"
 
@@ -144,6 +156,13 @@ class Paths:
             assert self.local_appdata is not None
             return self.local_appdata / "openhop" / "logs"
         return self.home / ".local" / "share" / "opencode" / "log"
+
+    @property
+    def opencode_db_file(self) -> Path:
+        if self.platform == "windows":
+            assert self.local_appdata is not None
+            return self.local_appdata / "opencode" / "opencode.db"
+        return self.home / ".local" / "share" / "opencode" / "opencode.db"
 
     @property
     def dashboard_state_dir(self) -> Path:

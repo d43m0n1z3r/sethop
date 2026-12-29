@@ -850,6 +850,313 @@ def cmd_report(
     return 0
 
 
+def cmd_usage(
+    paths: Paths,
+    days: int = 30,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    from .usage import compute_usage
+
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile)
+    data = compute_usage(paths, config=cfg, days=days)
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return 0
+    oc = data["opencode"]
+    win = oc["window"]
+    today = oc["today"]
+    rt = data["routing"]
+    eff = data["efficiency"]
+    heading(f"sethop usage ({data['days']}d)", f"db: {'ok' if oc['available'] else 'unavailable'}")
+    info(
+        f"tokens ({data['days']}d): {win['tokens_total']:,} "
+        f"(in {win['tokens_input']:,} · out {win['tokens_output']:,} · "
+        f"reason {win['tokens_reasoning']:,} · cache r/w {win['tokens_cache_read']:,}/{win['tokens_cache_write']:,})"
+    )
+    info(
+        f"today: {today['tokens_total']:,} tokens · {today['sessions']} sessions · "
+        f"{today['messages']} assistant msgs · ${today['cost_usd']:.4f}"
+    )
+    info(
+        f"window: {win['sessions']} sessions · {win['messages']} assistant msgs · "
+        f"${win['cost_usd']:.4f} estimated"
+    )
+    info(
+        f"routing: {rt['hops_window']} hops ({rt['hops_today']} today, "
+        f"rate {rt['hop_success_rate_pct'] if rt['hop_success_rate_pct'] is not None else '—'}%) · "
+        f"{rt['unique_egress_ips']} unique IPs · {rt['unique_prefixes']} /64s · "
+        f"{rt['quota_hits_window']} quota walls"
+    )
+    if eff["tokens_per_hop"] is not None:
+        info(
+            f"efficiency: {eff['tokens_per_hop']:,} tok/hop · "
+            f"{eff['messages_per_hop']} msgs/hop · "
+            f"{eff['quota_hits_per_100k_tokens']} walls/100k tok"
+        )
+    if oc["models"]:
+        info("top models:")
+        for m in oc["models"][:5]:
+            muted(f"  {m['model']}: {m['tokens_total']:,} tok · {m['sessions']} sessions · ${m['cost_usd']:.4f}")
+    return 0
+
+
+def cmd_hop(
+    paths: Paths,
+    *,
+    auto_resume: bool = True,
+    verify_opencode: bool = True,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    from .probes import resolve_runtime_paths
+    from .router import run_native_hop
+
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile)
+    resolved = resolve_runtime_paths(paths)
+    res = run_native_hop(
+        paths=paths,
+        warp_cli=resolved.warp_cli,
+        hop_bin=resolved.hop_bin,
+        proxy_host=str(cfg.get("collector", "proxy_host", "127.0.0.1")),
+        proxy_port=int(cfg.get("collector", "proxy_port", 40000)),
+        max_retries=int(cfg.get("heal", "hop_max_retries", 5)),
+        backoff_base=float(cfg.get("heal", "hop_backoff_base", 1.0)),
+        backoff_cap=float(cfg.get("heal", "hop_backoff_cap", 10.0)),
+        connect_timeout=float(cfg.get("router", "connect_timeout", 18.0)),
+        verify_opencode=verify_opencode,
+        auto_resume=auto_resume,
+        reset_time_utc=str(cfg.get("quota", "reset_time_utc", "01:05")),
+    )
+    store = HistoryStore(
+        path=paths.history_file,
+        enabled=bool(cfg.get("history", "enabled", True)),
+        max_bytes=int(cfg.get("history", "max_bytes", 10 * 1024 * 1024)),
+        max_files=int(cfg.get("history", "max_files", 5)),
+        retention_days=int(cfg.get("history", "retention_days", 30)),
+        writable=True,
+    )
+    store.append(
+        "hop",
+        {
+            "ok": res.ok,
+            "duration_s": round(res.duration_s, 3),
+            "attempts": res.attempts,
+            "pre_ip": res.pre_ip,
+            "post_ip": res.post_ip,
+            "colo": res.colo,
+            "verified": res.ok,
+            "opencode_ok": res.opencode_ok,
+            "resumed_sessions": res.resumed_sessions,
+            "burnt": res.burnt,
+            "recycled_burnt": res.recycled_burnt,
+            "error": res.error,
+            "source": "cli",
+        },
+    )
+    if as_json:
+        print(json.dumps(res.to_dict(), indent=2, sort_keys=True))
+    elif res.ok:
+        extra = f" · {res.colo}" if res.colo else ""
+        if res.resumed_sessions:
+            extra += f" · resumed {res.resumed_sessions} chat(s)"
+        ok(f"Hop verified: {res.pre_ip or '?'} -> {res.post_ip}{extra} in {res.duration_s:.1f}s ({res.attempts} attempt(s))")
+    else:
+        bad(f"Hop failed after {res.attempts} attempt(s): {res.error}")
+    return 0 if res.ok else 1
+
+
+def cmd_guard(
+    paths: Paths,
+    action: str = "status",
+    *,
+    foreground: bool = False,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    from .router import NativeGuard, guard_daemon_status, start_guard_daemon, stop_guard_daemon
+
+    if action == "status":
+        st = guard_daemon_status(paths)
+        if as_json:
+            print(json.dumps(st, indent=2, sort_keys=True))
+        elif st["running"]:
+            ok(f"Native guard running (PID {st['pid']})")
+        else:
+            muted("Native guard is not running")
+        return 0 if st["running"] else 1
+    if action == "stop":
+        rc, msg = stop_guard_daemon(paths)
+        if as_json:
+            print(json.dumps({"ok": rc == 0, "message": msg}, sort_keys=True))
+        else:
+            ok(msg)
+        return rc
+    if foreground:
+        cfg = load_config(paths=paths, config_path=config_path, profile=profile)
+        return NativeGuard(paths, config=cfg).run()
+    rc, st = start_guard_daemon(paths, config_path=config_path, profile=profile)
+    if as_json:
+        print(json.dumps(st, indent=2, sort_keys=True))
+    elif rc == 0:
+        ok(f"Native guard running (PID {st['pid']})")
+        muted("Stop anytime with: sethop guard stop")
+    else:
+        bad(str(st.get("error") or "failed to start native guard"))
+    return rc
+
+
+def cmd_web(
+    paths: Paths,
+    action: str = "start",
+    *,
+    bind: str = "127.0.0.1:9190",
+    open_browser: bool = False,
+    foreground: bool = False,
+    refresh_interval: Optional[float] = None,
+    theme: Optional[str] = None,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    from .web_server import serve_web, start_web_daemon, stop_web_daemon, web_daemon_status
+
+    if action == "stop":
+        rc, msg = stop_web_daemon(paths)
+        if as_json:
+            print(json.dumps({"ok": rc == 0, "message": msg}, sort_keys=True))
+        else:
+            ok(msg)
+        return rc
+
+    if action == "status":
+        st = web_daemon_status(paths)
+        if as_json:
+            print(json.dumps(st, indent=2, sort_keys=True))
+        elif st["running"]:
+            ok(f"Web dashboard running (PID {st['pid']}): {st['url']}")
+            muted("Stop anytime with: sethop web stop")
+        else:
+            muted("Web dashboard is not running")
+        return 0 if st["running"] else 1
+
+    if action == "url":
+        st = web_daemon_status(paths)
+        if st["running"] and st.get("url"):
+            if as_json:
+                print(json.dumps({"running": True, "url": st["url"]}, sort_keys=True))
+            else:
+                print(st["url"])
+            return 0
+        if as_json:
+            print(json.dumps({"running": False, "url": None}, sort_keys=True))
+        else:
+            muted("Web dashboard is not running")
+        return 1
+
+    if foreground:
+        from .collector import Collector
+
+        cli_overrides: Dict[str, Any] = {}
+        if refresh_interval is not None:
+            cli_overrides.setdefault("collector", {})["refresh_interval"] = float(refresh_interval)
+        if theme:
+            cli_overrides.setdefault("ui", {})["theme"] = theme
+        cfg = load_config(
+            paths=paths,
+            config_path=config_path,
+            profile=profile,
+            cli_overrides=cli_overrides or None,
+        )
+        with Collector(paths=paths, config=cfg, acquire_lock=True) as collector:
+            if collector.read_only:
+                warn(collector.writer_status)
+            return serve_web(
+                collector,
+                bind=bind,
+                refresh_interval=refresh_interval,
+                open_browser=open_browser,
+                on_started=lambda url: info(f"Web dashboard ready: {url}"),
+            )
+
+    rc, st = start_web_daemon(
+        paths,
+        bind=bind,
+        refresh_interval=refresh_interval,
+        open_browser=open_browser,
+        config_path=config_path,
+        profile=profile,
+        theme=theme,
+    )
+    if as_json:
+        print(json.dumps(st, indent=2, sort_keys=True))
+    elif rc == 0:
+        if st.get("warning"):
+            warn(str(st["warning"]))
+        label = "already running" if st.get("reused") else "running in background"
+        ok(f"Web dashboard {label} (PID {st['pid']}): {st['url']}")
+        muted("You can close this terminal — stop anytime with: sethop web stop")
+    else:
+        bad(str(st.get("error") or "failed to start web dashboard"))
+    return rc
+
+
+def _dash_argv_from_args(args: argparse.Namespace) -> List[str]:
+    dash_argv: List[str] = []
+    if getattr(args, "once", False):
+        dash_argv.append("--once")
+    if getattr(args, "json", False):
+        dash_argv.append("--json")
+    watch = getattr(args, "watch", None)
+    if watch is not None:
+        if watch < 0:
+            dash_argv.append("--watch")
+        else:
+            dash_argv.extend(["--watch", str(watch)])
+    metrics = getattr(args, "metrics", None)
+    if metrics is not None:
+        dash_argv.extend(["--metrics", str(metrics)])
+    web = getattr(args, "web", None)
+    if web is not None:
+        dash_argv.extend(["--web", str(web)])
+    if getattr(args, "web_stop", False):
+        dash_argv.append("--web-stop")
+    if getattr(args, "web_status", False):
+        dash_argv.append("--web-status")
+    if getattr(args, "foreground", False):
+        dash_argv.append("--foreground")
+    if getattr(args, "open_browser", False):
+        dash_argv.append("--open")
+    if getattr(args, "agent", False):
+        dash_argv.append("--agent")
+    if getattr(args, "attach", False):
+        dash_argv.append("--attach")
+    refresh = getattr(args, "refresh", None)
+    if refresh is not None:
+        dash_argv.extend(["--refresh", str(refresh)])
+    cfg = getattr(args, "config", None)
+    if cfg is not None:
+        dash_argv.extend(["--config", str(cfg)])
+    profile = getattr(args, "profile", None)
+    if profile:
+        dash_argv.extend(["--profile", str(profile)])
+    theme = getattr(args, "theme", None)
+    if theme:
+        dash_argv.extend(["--theme", str(theme)])
+    if getattr(args, "no_color", False):
+        dash_argv.append("--no-color")
+    return dash_argv
+
+
+def cmd_dash(dash_argv: Optional[List[str]] = None) -> int:
+    from .dashboard.app import main as dash_main
+
+    return dash_main(list(dash_argv) if dash_argv is not None else [])
+
+
 # ---------------------------------------------------------------------------
 # Argument parser
 # ---------------------------------------------------------------------------
@@ -858,10 +1165,51 @@ def cmd_report(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sethop",
-        description="sethop CLI: install, verify, update, toggle and uninstall sethop/openhop.",
+        description=(
+            "sethop CLI: interactive TUI dashboard (default when run with no subcommand), "
+            "pixel-cyber web UI, fast hop/guard, usage analytics, diagnostics, and setup tools."
+        ),
     )
     parser.add_argument("--version", action="version", version=f"sethop {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
+
+    p_dash = sub.add_parser(
+        "dash",
+        aliases=["tui", "dashboard"],
+        help="launch the interactive terminal dashboard (also the default when running bare `sethop`)",
+    )
+    p_dash.add_argument("--once", action="store_true", help="print a single status snapshot and exit")
+    p_dash.add_argument("--json", action="store_true", help="print a schema-versioned JSON snapshot (no blessed)")
+    p_dash.add_argument("--watch", nargs="?", const=-1.0, default=None, type=float, metavar="SEC", help="stream JSONL snapshots on stdout")
+    p_dash.add_argument("--metrics", nargs="?", const="127.0.0.1:9100", default=None, metavar="HOST:PORT", help="serve Prometheus /metrics and /healthz")
+    p_dash.add_argument("--web", nargs="?", const="127.0.0.1:9190", default=None, metavar="HOST:PORT", help="launch local web dashboard in background")
+    p_dash.add_argument("--web-stop", action="store_true", help="stop the background local web dashboard")
+    p_dash.add_argument("--web-status", action="store_true", help="show status and URL of the background local web dashboard")
+    p_dash.add_argument("--foreground", action="store_true", help="keep --web running in the foreground instead of detaching")
+    p_dash.add_argument("--open", action="store_true", dest="open_browser", help="open the local web dashboard URL in your default browser")
+    p_dash.add_argument("--agent", action="store_true", help="run explicit local collector agent")
+    p_dash.add_argument("--attach", action="store_true", help="attach TUI to a running local collector agent")
+    p_dash.add_argument("--refresh", type=float, default=None, metavar="SEC", help="auto-refresh interval (1-30s)")
+    p_dash.add_argument("--config", type=Path, default=None, help="path to config.toml override")
+    p_dash.add_argument("--profile", default=None, help="named profile from config.toml to merge")
+    p_dash.add_argument("--theme", choices=["dark", "light", "high-contrast", "mono"], default=None, help="UI theme override")
+    p_dash.add_argument("--no-color", action="store_true", help="disable ANSI colors")
+
+    p_watch = sub.add_parser("watch", help="stream JSONL collector snapshots on stdout")
+    p_watch.add_argument("interval", nargs="?", default=None, type=float, metavar="SEC", help="polling interval in seconds")
+    p_watch.add_argument("--config", type=Path, default=None, help="path to config.toml override")
+    p_watch.add_argument("--profile", default=None, help="named profile from config.toml to merge")
+
+    p_metrics = sub.add_parser("metrics", help="serve Prometheus /metrics and /healthz endpoint")
+    p_metrics.add_argument("--bind", default="127.0.0.1:9100", metavar="HOST:PORT", help="bind address (default: 127.0.0.1:9100)")
+    p_metrics.add_argument("--refresh", type=float, default=None, metavar="SEC", help="refresh interval override")
+    p_metrics.add_argument("--config", type=Path, default=None, help="path to config.toml override")
+    p_metrics.add_argument("--profile", default=None, help="named profile from config.toml to merge")
+
+    p_agent = sub.add_parser("agent", help="run explicit local collector agent over Unix socket / token TCP")
+    p_agent.add_argument("--refresh", type=float, default=None, metavar="SEC", help="refresh interval override")
+    p_agent.add_argument("--config", type=Path, default=None, help="path to config.toml override")
+    p_agent.add_argument("--profile", default=None, help="named profile from config.toml to merge")
 
     p_status = sub.add_parser("status", help="show mode, version and install status")
     p_status.add_argument("--json", action="store_true", help="machine-readable output")
@@ -963,11 +1311,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--profile", default=None)
     p_rep.add_argument("--json", action="store_true")
 
-    p_web = sub.add_parser("web", help="launch the local pixel-cyber web dashboard")
+    p_web = sub.add_parser("web", help="manage the local pixel-cyber web dashboard (detaches by default)")
+    p_web.add_argument("web_action", nargs="?", choices=["start", "stop", "status", "url"], default="start")
     p_web.add_argument("--bind", default="127.0.0.1:9190", metavar="HOST:PORT", help="bind address (default: 127.0.0.1:9190)")
     p_web.add_argument("--open", action="store_true", dest="open_browser", help="open browser automatically")
+    p_web.add_argument("--foreground", action="store_true", help="run in foreground instead of detaching")
+    p_web.add_argument("--refresh", type=float, default=None, metavar="SEC", help="refresh interval override")
+    p_web.add_argument("--theme", default=None, help="UI theme override")
+    p_web.add_argument("--json", action="store_true", help="machine-readable output")
     p_web.add_argument("--config", type=Path, default=None)
     p_web.add_argument("--profile", default=None)
+
+    p_usage = sub.add_parser("usage", help="show unified OpenCode AI + routing usage analytics")
+    p_usage.add_argument("--days", type=int, default=30, help="window in days (default: 30)")
+    p_usage.add_argument("--config", type=Path, default=None)
+    p_usage.add_argument("--profile", default=None)
+    p_usage.add_argument("--json", action="store_true")
+
+    p_hop = sub.add_parser("hop", help="rotate to a verified fresh egress IP using native fast hop")
+    p_hop.add_argument("--no-resume", action="store_true", help="skip auto-resuming stuck OpenCode chats")
+    p_hop.add_argument("--no-verify-opencode", action="store_true", help="skip opencode.ai HTTPS readiness check")
+    p_hop.add_argument("--config", type=Path, default=None)
+    p_hop.add_argument("--profile", default=None)
+    p_hop.add_argument("--json", action="store_true")
+
+    p_guard = sub.add_parser("guard", help="manage the fast native Python quota guard daemon")
+    p_guard.add_argument("guard_action", nargs="?", choices=["start", "stop", "status"], default="status")
+    p_guard.add_argument("--foreground", action="store_true", help="run in foreground instead of detaching")
+    p_guard.add_argument("--config", type=Path, default=None)
+    p_guard.add_argument("--profile", default=None)
+    p_guard.add_argument("--json", action="store_true")
     return parser
 
 
@@ -978,6 +1351,36 @@ def _paths_from_args(args) -> Paths:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command is None:
+        return cmd_dash([])
+    if args.command in ("dash", "tui", "dashboard"):
+        return cmd_dash(_dash_argv_from_args(args))
+    if args.command == "watch":
+        dash_argv = ["--watch"] if args.interval is None else ["--watch", str(args.interval)]
+        if args.config is not None:
+            dash_argv.extend(["--config", str(args.config)])
+        if args.profile:
+            dash_argv.extend(["--profile", str(args.profile)])
+        return cmd_dash(dash_argv)
+    if args.command == "metrics":
+        dash_argv = ["--metrics", str(args.bind)]
+        if args.refresh is not None:
+            dash_argv.extend(["--refresh", str(args.refresh)])
+        if args.config is not None:
+            dash_argv.extend(["--config", str(args.config)])
+        if args.profile:
+            dash_argv.extend(["--profile", str(args.profile)])
+        return cmd_dash(dash_argv)
+    if args.command == "agent":
+        dash_argv = ["--agent"]
+        if args.refresh is not None:
+            dash_argv.extend(["--refresh", str(args.refresh)])
+        if args.config is not None:
+            dash_argv.extend(["--config", str(args.config)])
+        if args.profile:
+            dash_argv.extend(["--profile", str(args.profile)])
+        return cmd_dash(dash_argv)
 
     if args.command == "status":
         return cmd_status(_paths_from_args(args), as_json=args.json)
@@ -1081,20 +1484,44 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             profile=args.profile,
         )
     if args.command == "web":
-        from .collector import Collector
-        from .web_server import serve_web
-
-        paths = _paths_from_args(args)
-        cfg = load_config(paths=paths, config_path=args.config, profile=args.profile)
-        with Collector(paths=paths, config=cfg, acquire_lock=True) as collector:
-            if collector.read_only:
-                warn(collector.writer_status)
-            return serve_web(
-                collector,
-                bind=args.bind,
-                open_browser=args.open_browser,
-                on_started=lambda url: info(f"Web dashboard ready: {url}"),
-            )
+        return cmd_web(
+            _paths_from_args(args),
+            action=args.web_action,
+            bind=args.bind,
+            open_browser=args.open_browser,
+            foreground=args.foreground,
+            refresh_interval=args.refresh,
+            theme=args.theme,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "usage":
+        return cmd_usage(
+            _paths_from_args(args),
+            days=args.days,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "hop":
+        return cmd_hop(
+            _paths_from_args(args),
+            auto_resume=not args.no_resume,
+            verify_opencode=not args.no_verify_opencode,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "guard":
+        return cmd_guard(
+            _paths_from_args(args),
+            action=args.guard_action,
+            foreground=args.foreground,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
     parser.error(f"unknown command: {args.command}")
     return 2
 

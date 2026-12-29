@@ -1,6 +1,6 @@
 # Maintainer: d43m0n1z3r
 pkgname=sethop
-pkgver=1.7.0
+pkgver=1.8.0
 pkgrel=1
 pkgdesc="Cross-platform installer, mode switcher, and terminal dashboard for openhop"
 arch=('any')

@@ -1,6 +1,6 @@
 # sethop
 
-Automated installer for openhop on Windows, Linux, and macOS. Current release: **sethop 1.7.0**.
+Automated installer for openhop on Windows, Linux, and macOS. Current release: **sethop 1.8.0**.
 
 **This is a wrapper script** around the official openhop project from [openhop.cfd](https://openhop.cfd).
 openhop is an independent, unofficial project that works around OpenCode's free-tier limit.
@@ -242,12 +242,12 @@ opencode
 
 ### Interactive Dashboard
 
-A beautiful interactive CLI dashboard is included for real-time monitoring:
+A beautiful interactive CLI dashboard is included in the unified `sethop` CLI (`sethop-dash` remains available as a backwards-compatible alias):
 
 **Linux / macOS:**
 ```bash
 # From anywhere (after installation)
-sethop-dash
+sethop          # or: sethop dash
 
 # Or from project directory
 ./dashboard/dashboard-launcher.sh
@@ -256,7 +256,7 @@ sethop-dash
 **Windows:**
 ```cmd
 # From anywhere (after installation)
-sethop-dash
+sethop          # or: sethop dash
 
 # Or from project directory
 dashboard\dashboard.bat
@@ -265,31 +265,67 @@ dashboard\dashboard.bat
 **Interactive Dashboard (TUI) & Web Dashboard:**
 
 - **TUI controls:**
-  - `[h]` Hop (verified IP rotation with burnt `/64` retry)
+  - `[h]` Hop (native `MASQUE`-enforcing fast hop with `0.5s` readiness poll, `opencode.ai` check, burnt `/64` recycling, and stuck-chat auto-resume)
   - `[d]` Doctor (upstream health script) · `[D]` Deep diagnostics (firewall, leak, TLS, endpoint benchmark)
   - `[E]` Export redacted `.zip` report bundle (never uploaded)
   - `[t]` Toggle mode (unlimited/account, with confirmation)
   - `[c]` / `[s]` Connect / disconnect WARP
   - `[f]` Fix proxy (stop `warp-taskbar`, set MASQUE, switch WARP to `:40000`, wait for listener)
   - `[1]` / `[0]` Start / stop services (with masked sudo password popup on Linux/macOS if needed)
-  - `[a]` Analytics (24h quota-hit sparkline, hop median/p95/rate, UTC reset countdown)
+  - `[a]` Analytics & Usage (24h quota-hit sparkline, hop median/p95/rate, UTC reset countdown, plus 7d/today tokens, sessions, messages, cost, tokens/hop, unique IPs, and top models)
   - `[l]` Logs (`/` search, `n`/`N` match jump, `F` follow-tail) · `[y]` Copy · `[o]` Output · `[?]` Help
   - `[r]` Refresh · `[p]` Pause · `[+/-]` Interval · `[`/`]` Panel focus · `[q]` Quit
 
-- **Pixel-cyber Web Dashboard:**
+- **Pixel-cyber Web Dashboard (background by default):**
+
+  **Linux / macOS:**
   ```bash
+  # Start detached in background & open browser (terminal can be closed right after)
   sethop web --open
-  # or
-  sethop-dash --web --open
+
+  # Check status / print URL without spawning a duplicate
+  sethop web status
+  sethop web url
+
+  # Stop anytime from terminal (or use the "stop" button in the web UI topbar)
+  sethop web stop
+
+  # Run in foreground instead of detaching
+  sethop web --foreground
   ```
-  Loopback-only (`127.0.0.1:9190`), token + `Origin` CSRF protected, live SSE stream, zero external dependencies, offline across Linux, macOS, and Windows.
+
+  **Windows:**
+  ```powershell
+  sethop web --open
+  sethop web status
+  sethop web stop
+  ```
+
+  Loopback-only (`127.0.0.1:9190`), token + `Origin` CSRF protected, live SSE stream, native guard start/stop toggle, zero external dependencies, offline across Linux, macOS, and Windows. Re-running `sethop web` while already running prints the existing URL without triggering a `read-only` lock warning.
+
+- **Native Fast Hop & Guard:**
+  ```bash
+  sethop hop                              # verified MASQUE hop + opencode.ai probe + auto-resume
+  sethop hop --no-resume --json           # skip auto-resuming stuck chats, JSON output
+  sethop guard start                      # start fast 1.5s native quota guard in background
+  sethop guard status                     # check guard PID
+  sethop guard stop                       # stop native guard
+  ```
+
+- **Unified Usage Tracking:**
+  ```bash
+  sethop usage                            # 30d AI tokens/cost/sessions + routing hops/unique IPs
+  sethop usage --days 7                   # 7d window
+  sethop usage --json                     # machine-readable JSON output
+  ```
 
 - **Headless modes (no `blessed` required):**
   ```bash
-  sethop-dash --json
-  sethop-dash --watch=5
-  sethop-dash --metrics=127.0.0.1:9100
-  sethop-dash --agent / --attach
+  sethop dash --json
+  sethop watch 5
+  sethop metrics --bind 127.0.0.1:9100
+  sethop agent
+  sethop dash --attach
   ```
 
 The dashboard auto-refreshes every 2 seconds and shows:
@@ -305,6 +341,10 @@ The installers put a `sethop` command in `~/.local/bin` (Windows: `%LOCALAPPDATA
 
 | Command | Description |
 | --- | --- |
+| `sethop` / `sethop dash [flags]` | Launch the interactive TUI dashboard (aliases: `tui`, `dashboard`; `--once`, `--json`, `--attach`, etc.) |
+| `sethop watch [SEC]` | Stream JSONL snapshots on stdout |
+| `sethop metrics [--bind HOST:PORT]` | Serve Prometheus `/metrics` and `/healthz` |
+| `sethop agent` | Run explicit local collector IPC agent |
 | `sethop status [--json]` | Show detected mode, versions, and install paths |
 | `sethop version [--json]` | Print sethop and pinned openhop versions |
 | `sethop verify [--json]` | Verify installed files against the install manifest |
@@ -312,9 +352,12 @@ The installers put a `sethop` command in `~/.local/bin` (Windows: `%LOCALAPPDATA
 | `sethop config show\|validate [--effective] [--profile NAME] [--json]` | Show merged config (secrets redacted) or validate `config.toml` |
 | `sethop history [--limit N] [--type TYPE] [--json]` | Show recorded JSONL history events |
 | `sethop stats [--json]` | Show hop stats, quota-hit trends, burnt blocks & reset countdown |
+| `sethop usage [--days N] [--json]` | Show unified OpenCode AI (`opencode.db`) + routing usage & efficiency metrics |
+| `sethop hop [--no-resume] [--no-verify-opencode] [--json]` | Native fast hop with `MASQUE` enforcement, `opencode.ai` check, and auto-resume |
+| `sethop guard [start\|stop\|status] [--foreground] [--json]` | Manage the fast `1.5s` native Python quota guard daemon |
 | `sethop diagnostics [--skip-endpoints] [--apply-endpoint IP:PORT] [--json]` | Run read-only firewall, leak, TLS, and endpoint checks |
 | `sethop report [--output FILE] [--no-logs] [--redact-ips MODE] [--json]` | Export redacted `.zip`/`.tar.gz` diagnostics bundle |
-| `sethop web [--bind HOST:PORT] [--open]` | Launch the local pixel-cyber web dashboard |
+| `sethop web [start\|stop\|status\|url] [--bind HOST:PORT] [--open] [--foreground] [--json]` | Manage the background pixel-cyber web dashboard |
 | `sethop update [--check] [--force] [--dry-run]` | Verify and install a newer release |
 | `sethop sudoers [--write] [--user USER] [--dry-run]` | Print or install the narrowed sudoers rule |
 | `sethop uninstall [--dry-run] [--yes] [--keep-config\|--purge]` | Restore `opencode`, remove sethop-owned files and sudoers safely |
@@ -519,9 +562,9 @@ sethop-specific overrides:
 ### Linux
 
 **Cannot route / port `127.0.0.1:40000` closed:**
-- *When to use:* OpenCode refuses connections, `sethop-dash` flags `mode=warp` or `wireguard`, or `:40000` isn't listening.
+- *When to use:* OpenCode refuses connections, `sethop` flags `mode=warp` or `wireguard`, or `:40000` isn't listening.
 - *Reason:* `warp-taskbar.service` (tray GUI) overrides `Mode: WarpProxy` back to `Mode: Warp` within milliseconds, and newer `cloudflare-warp` only supports proxy mode over `MASQUE` (not `WireGuard`).
-- *Fix:* Press **`f`** in `sethop-dash`, or run:
+- *Fix:* Press **`f`** in `sethop`, or run:
 ```bash
 systemctl --user disable --now warp-taskbar.service
 warp-cli --accept-tos tunnel protocol set MASQUE
@@ -552,10 +595,10 @@ sudo visudo -cf /etc/sudoers.d/opencode-unlimited
 systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
-The generated file starts with `# Managed by sethop 1.7.0` and records its hash in the install manifest so uninstall can verify ownership. `sethop sudoers` without `--write` prints the rule; `--dry-run` previews installation without writing.
+The generated file starts with `# Managed by sethop 1.8.0` and records its hash in the install manifest so uninstall can verify ownership. `sethop sudoers` without `--write` prints the rule; `--dry-run` previews installation without writing.
 
 **Rate limits persist / `/64` blocks used up:**
-- *When to use:* `sethop-dash` shows many burnt blocks (e.g., `Rotations 25 (23 burnt)`).
+- *When to use:* `sethop` shows many burnt blocks (e.g., `Rotations 25 (23 burnt)`).
 - *Reason:* Exhausted IPv6 `/64` blocks stay blacklisted in `guard/state.json` until OpenCode's daily reset (~`01:05 UTC`).
 ```bash
 opencode-unlimited-hop                        # force a fresh IP rotation
@@ -564,14 +607,14 @@ opencode-unlimited-hop                        # force a fresh IP rotation
 ```
 
 **WARP CLI Terms of Service prompt:**
-- *When to use:* `warp-cli status` blocks on `Accept Terms of Service [y/N]` or `sethop-dash` shows `◐ ToS required`.
+- *When to use:* `warp-cli status` blocks on `Accept Terms of Service [y/N]` or `sethop` shows `◐ ToS required`.
 - *Reason:* CLI ToS acceptance is separate from the GUI client.
 ```bash
 warp-cli --accept-tos status
 ```
 
 **Services not running:**
-- *When to use:* `sethop-dash` shows `guard` or `keeper` inactive/failed.
+- *When to use:* `sethop` shows `guard` or `keeper` inactive/failed.
 ```bash
 sudo systemctl restart opencode-unlimited-keeper.service
 systemctl --user restart opencode-unlimited-guard.service
@@ -674,6 +717,8 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 - sethop core / CLI / dashboard / web UI: `%LOCALAPPDATA%\sethop\`
 - Config: `%APPDATA%\sethop\config.toml`
 - History & collector state: `%LOCALAPPDATA%\sethop\{history.jsonl,state.json,writer.lock}`
+- Web & guard daemon state: `%LOCALAPPDATA%\sethop\{web.json,web.log,guard.json}`
+- OpenCode DB (read-only): `%LOCALAPPDATA%\opencode\opencode.db`
 - Install manifest: `%LOCALAPPDATA%\sethop\install-manifest.json`
 - WARP: `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\`
 - Upstream openhop config/logs: `%LOCALAPPDATA%\openhop\`
@@ -684,6 +729,8 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 - CLI launchers: `~/.local/bin/sethop`, `~/.local/bin/sethop-dash`
 - Config: `~/.config/sethop/config.toml`
 - History, collector state, lock & install log: `~/.local/state/sethop/{history.jsonl,state.json,writer.lock,install.log}`
+- Web & guard daemon state: `~/.local/state/sethop/{web.json,web.log,guard.json}`
+- OpenCode DB (read-only): `~/.local/share/opencode/opencode.db`
 - Install manifest: `~/.local/state/sethop/install-manifest.json`
 - Legacy dashboard state (migrated once): `~/.local/state/sethop-dash/state.json`
 - WARP: `/usr/bin/warp-cli`
@@ -696,6 +743,8 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 - sethop core / dashboard / web UI / wrappers: `~/.local/share/sethop/`
 - Config: `~/.config/sethop/config.toml`
 - History, collector state, lock & install log: `~/.local/state/sethop/{history.jsonl,state.json,writer.lock,install.log}`
+- Web & guard daemon state: `~/.local/state/sethop/{web.json,web.log,guard.json}`
+- OpenCode DB (read-only): `~/.local/share/opencode/opencode.db`
 - Install manifest: `~/.local/state/sethop/install-manifest.json`
 - WARP: `/usr/local/bin/warp-cli` or `/opt/homebrew/bin/warp-cli`
 - Agents: `~/Library/LaunchAgents/opencode-unlimited.plist`

@@ -282,6 +282,29 @@ class InstallFilesTests(unittest.TestCase):
                 install_files(source, paths)
             self.assertIn("missing", str(ctx.exception))
 
+    def test_install_files_unified_cli_hints_and_windows_launchers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            source = root / "source"
+            write_release(source, version=__version__)
+
+            # POSIX: installs both sethop and sethop-dash alias and prints unified CLI hint
+            posix_paths = make_paths(root / "posix", platform="linux")
+            _, out, _ = _quiet(install_files, source, posix_paths)
+            self.assertIn("run `sethop` or `sethop dash`", out)
+            self.assertIn("alias for `sethop dash`", out)
+            self.assertTrue(posix_paths.cli_launcher.is_file())
+            self.assertTrue(posix_paths.dashboard_launcher.is_symlink())
+
+            # Windows: installs both sethop.cmd and sethop-dash.cmd
+            win_paths = make_paths(root / "win", platform="windows")
+            _, win_out, _ = _quiet(install_files, source, win_paths)
+            self.assertIn("run `sethop` or `sethop dash`", win_out)
+            self.assertTrue(win_paths.cli_launcher.is_file())
+            self.assertTrue(win_paths.dashboard_launcher.is_file())
+            self.assertIn("-m sethop", win_paths.cli_launcher.read_text(encoding="utf-8"))
+            self.assertIn("dashboard.py", win_paths.dashboard_launcher.read_text(encoding="utf-8"))
+
 
 class UpdateTests(unittest.TestCase):
     def _installed(self, root: Path):

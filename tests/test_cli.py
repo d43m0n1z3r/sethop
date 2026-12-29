@@ -355,6 +355,199 @@ class CliTests(unittest.TestCase):
             self.assertFalse(paths.share_dir.exists())
             self.assertFalse(paths.manifest_file.exists())
 
+    def test_cli_usage_guard_web_and_hop_parser_and_dispatch(self) -> None:
+        from unittest import mock
+
+        from sethop.dashboard import app as dash_app
+        from sethop.heal import VerifiedHopResult
+
+        parser = cli.build_parser()
+        # Parser checks for new subcommands & flags
+        ns_usage = parser.parse_args(["usage", "--days", "7", "--json"])
+        self.assertEqual(ns_usage.command, "usage")
+        self.assertEqual(ns_usage.days, 7)
+        self.assertTrue(ns_usage.json)
+
+        ns_hop = parser.parse_args(["hop", "--no-resume", "--no-verify-opencode", "--json"])
+        self.assertEqual(ns_hop.command, "hop")
+        self.assertTrue(ns_hop.no_resume)
+        self.assertTrue(ns_hop.no_verify_opencode)
+        self.assertTrue(ns_hop.json)
+
+        ns_guard = parser.parse_args(["guard", "start", "--foreground", "--json"])
+        self.assertEqual(ns_guard.command, "guard")
+        self.assertEqual(ns_guard.guard_action, "start")
+        self.assertTrue(ns_guard.foreground)
+        self.assertTrue(ns_guard.json)
+
+        ns_web = parser.parse_args(["web", "status", "--json", "--bind", "127.0.0.1:9999", "--foreground"])
+        self.assertEqual(ns_web.command, "web")
+        self.assertEqual(ns_web.web_action, "status")
+        self.assertEqual(ns_web.bind, "127.0.0.1:9999")
+        self.assertTrue(ns_web.foreground)
+
+        ns_dash = dash_app.parse_args(["--web", "127.0.0.1:9191", "--foreground", "--web-stop", "--web-status", "--json"])
+        self.assertEqual(ns_dash.web, "127.0.0.1:9191")
+        self.assertTrue(ns_dash.foreground)
+        self.assertTrue(ns_dash.web_stop)
+        self.assertTrue(ns_dash.web_status)
+        self.assertTrue(ns_dash.json)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            paths = make_paths(root)
+            env = _make_env(paths, root)
+
+            # sethop usage --json & human output
+            proc = _run(["usage", "--days", "7", "--json"], env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            usage_data = json.loads(proc.stdout)
+            self.assertEqual(usage_data["days"], 7)
+            self.assertIn("opencode", usage_data)
+            self.assertIn("routing", usage_data)
+
+            proc = _run(["usage", "--days", "7"], env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("sethop usage", proc.stdout)
+
+            # sethop guard status / stop (when not running)
+            proc = _run(["guard", "status", "--json"], env)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(json.loads(proc.stdout)["running"])
+
+            proc = _run(["guard", "stop", "--json"], env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(json.loads(proc.stdout)["ok"])
+
+            # sethop web status / url / stop (when not running)
+            proc = _run(["web", "status", "--json"], env)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(json.loads(proc.stdout)["running"])
+
+            proc = _run(["web", "url"], env)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+
+            proc = _run(["web", "url", "--json"], env)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(json.loads(proc.stdout)["running"])
+
+            proc = _run(["web", "stop", "--json"], env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(json.loads(proc.stdout)["ok"])
+
+            # sethop hop dispatch (mocked native hop)
+            fake_ok = VerifiedHopResult(
+                ok=True,
+                attempts=1,
+                duration_s=1.2,
+                pre_ip="2001:db8::1",
+                post_ip="2001:db8::2",
+                colo="SJC",
+                opencode_ok=True,
+                resumed_sessions=1,
+            )
+            with mock.patch("sethop.router.run_native_hop", return_value=fake_ok):
+                rc = cli.cmd_hop(paths, auto_resume=True, verify_opencode=True, as_json=True)
+                self.assertEqual(rc, 0)
+
+            fake_fail = VerifiedHopResult(
+                ok=False,
+                attempts=3,
+                duration_s=4.5,
+                pre_ip="2001:db8::1",
+                post_ip="",
+                error="proxy timeout",
+            )
+            with mock.patch("sethop.router.run_native_hop", return_value=fake_fail):
+                rc = cli.cmd_hop(paths, auto_resume=False, verify_opencode=False, as_json=False)
+                self.assertEqual(rc, 1)
+
+            # sethop-dash --web-status and --web-stop via dashboard entry point
+            dash_entry = str(ROOT / "dashboard" / "dashboard.py")
+            proc_st = subprocess.run(
+                [sys.executable, dash_entry, "--web-status", "--json"],
+                cwd=str(ROOT),
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(proc_st.returncode, 1, proc_st.stderr)
+            self.assertFalse(json.loads(proc_st.stdout)["running"])
+
+            proc_stop = subprocess.run(
+                [sys.executable, dash_entry, "--web-stop", "--json"],
+                cwd=str(ROOT),
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(proc_stop.returncode, 0, proc_stop.stderr)
+            self.assertTrue(json.loads(proc_stop.stdout)["ok"])
+
+    def test_unified_sethop_cli_dash_watch_metrics_agent_and_bare_default(self) -> None:
+        from unittest import mock
+
+        # Bare `sethop` (no args) dispatches to dashboard TUI.
+        with mock.patch("sethop.cli.cmd_dash", return_value=0) as m_dash:
+            rc = cli.main([])
+            self.assertEqual(rc, 0)
+            m_dash.assert_called_once_with([])
+
+        # Convenience subcommands delegate cleanly to dashboard args.
+        with mock.patch("sethop.cli.cmd_dash", return_value=0) as m_dash:
+            self.assertEqual(cli.main(["watch", "5", "--profile", "work"]), 0)
+            m_dash.assert_called_once_with(["--watch", "5.0", "--profile", "work"])
+
+        with mock.patch("sethop.cli.cmd_dash", return_value=0) as m_dash:
+            self.assertEqual(cli.main(["metrics", "--bind", "127.0.0.1:9198", "--refresh", "3"]), 0)
+            m_dash.assert_called_once_with(["--metrics", "127.0.0.1:9198", "--refresh", "3.0"])
+
+        with mock.patch("sethop.cli.cmd_dash", return_value=0) as m_dash:
+            self.assertEqual(cli.main(["agent", "--refresh", "4"]), 0)
+            m_dash.assert_called_once_with(["--agent", "--refresh", "4.0"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            paths = make_paths(root)
+            env = _make_env(paths, root)
+
+            # `sethop -h` lists all unified commands.
+            proc_h = _run(["-h"], env)
+            self.assertEqual(proc_h.returncode, 0, proc_h.stderr)
+            for name in ("dash", "watch", "metrics", "agent", "web", "hop", "guard", "usage"):
+                self.assertIn(name, proc_h.stdout)
+
+            # Help for convenience subcommands.
+            for subcmd in ("watch", "metrics", "agent", "dash"):
+                proc = _run([subcmd, "--help"], env)
+                self.assertEqual(proc.returncode, 0, f"{subcmd} --help failed: {proc.stderr}")
+
+            # `sethop dash --json` returns schema-versioned JSON snapshot.
+            proc_json = _run(["dash", "--json"], env)
+            self.assertEqual(proc_json.returncode, 0, proc_json.stderr)
+            snap = json.loads(proc_json.stdout)
+            self.assertEqual(snap["schema_version"], 1)
+
+            # `sethop tui --once` alias renders plain snapshot cleanly.
+            proc_tui = _run(["tui", "--once"], env)
+            self.assertEqual(proc_tui.returncode, 0, proc_tui.stderr)
+            self.assertIn("sethop", proc_tui.stdout)
+
+            # `sethop-dash` alias entry point still works cleanly.
+            dash_entry = str(ROOT / "dashboard" / "dashboard.py")
+            proc_alias = subprocess.run(
+                [sys.executable, dash_entry, "--once"],
+                cwd=str(ROOT),
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(proc_alias.returncode, 0, proc_alias.stderr)
+            self.assertIn("sethop", proc_alias.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

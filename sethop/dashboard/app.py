@@ -26,6 +26,8 @@ from ..notify import Notifier, NotifyConfig
 from ..paths import Paths
 from ..probes import ServiceInfo, check_proxy_port, warp_cmd
 from ..report import build_report
+from ..router import run_native_hop
+from ..usage import UsageTracker
 from ..util import (
     is_sudo_incorrect_password,
     is_sudo_password_required,
@@ -194,6 +196,13 @@ class Dashboard:
         self.opencode_log_file: Optional[Path] = self.collector.opencode_log_file
         self.log_tail_lines: List[str] = []
         self.stats: Dict[str, Any] = {}
+        self.usage: Dict[str, Any] = {}
+        self.usage_tracker = UsageTracker(
+            self.paths,
+            history_store=self.collector.history,
+            config=self.config,
+            ttl_seconds=10.0,
+        )
         self.diagnostics_data: Optional[Dict[str, Any]] = None
 
         # Paths
@@ -345,8 +354,10 @@ class Dashboard:
     def _refresh_stats(self) -> None:
         events = self.collector.history.read_events()
         reset_utc = str(self.config.get("quota", "reset_time_utc", "01:05"))
+        usage_data = self.usage_tracker.get(days=7)
         with self.lock:
             self.stats = compute_stats(events, reset_time_utc=reset_utc)
+            self.usage = usage_data
 
     def refresh(self, force_egress: bool = False) -> None:
         with self.lock:
@@ -451,6 +462,7 @@ class Dashboard:
             snapshot_mode=self._snapshot_mode,
             read_only=self.collector.read_only,
             stats=dict(self.stats),
+            usage=dict(self.usage),
             diagnostics_data=self.diagnostics_data,
             paths_summary=[
                 ("warp-cli", self.warp_cli),
@@ -694,13 +706,17 @@ class Dashboard:
         return res
 
     def action_hop(self) -> None:
-        if not self.hop_bin or not self.hop_bin.exists():
+        use_native = bool(self.config.get("router", "native_hop", True)) and (
+            self.warp_cli is not None and self.warp_cli.exists() and self.platform != "windows"
+        )
+        if not use_native and (not self.hop_bin or not self.hop_bin.exists()):
             msg = "opencode-unlimited-hop not found — run installer first" if self.platform != "windows" else "openhop.exe not found"
             self.add_activity("error", msg)
             self.set_status(msg, "error", 6.0)
             return
 
         hop_bin = self.hop_bin
+        warp_cli = self.warp_cli
 
         def task() -> None:
             heal_cfg = self.heal_policy.config
@@ -719,19 +735,41 @@ class Dashboard:
                     burnt=False,
                 )
 
-            res = run_verified_hop(
-                platform=self.platform,
-                hop_bin=hop_bin,
-                proxy_host=self.proxy_host,
-                proxy_port=self.proxy_port,
-                guard_state_file=self.paths.guard_state_file,
-                max_retries=heal_cfg.hop_max_retries,
-                backoff_base=heal_cfg.hop_backoff_base,
-                backoff_cap=heal_cfg.hop_backoff_cap,
-                runner=self.collector.runner,
-                egress_fetcher=self.collector.egress_fetcher,
-                on_verified_success=_on_success,
-            )
+            if use_native:
+                res = run_native_hop(
+                    paths=self.paths,
+                    warp_cli=warp_cli,
+                    hop_bin=hop_bin,
+                    proxy_host=self.proxy_host,
+                    proxy_port=self.proxy_port,
+                    max_retries=heal_cfg.hop_max_retries,
+                    backoff_base=heal_cfg.hop_backoff_base,
+                    backoff_cap=heal_cfg.hop_backoff_cap,
+                    connect_timeout=float(self.config.get("router", "connect_timeout", 18.0)),
+                    verify_opencode=bool(self.config.get("router", "verify_opencode", True)),
+                    auto_resume=bool(self.config.get("router", "auto_resume", True)),
+                    reset_time_utc=str(self.config.get("quota", "reset_time_utc", "01:05")),
+                    runner=self.collector.runner,
+                    connector=self.collector.connector,
+                    egress_fetcher=self.collector.egress_fetcher,
+                    on_verified_success=_on_success,
+                )
+                cmd_label = "sethop native hop"
+            else:
+                res = run_verified_hop(
+                    platform=self.platform,
+                    hop_bin=hop_bin,  # type: ignore[arg-type]
+                    proxy_host=self.proxy_host,
+                    proxy_port=self.proxy_port,
+                    guard_state_file=self.paths.guard_state_file,
+                    max_retries=heal_cfg.hop_max_retries,
+                    backoff_base=heal_cfg.hop_backoff_base,
+                    backoff_cap=heal_cfg.hop_backoff_cap,
+                    runner=self.collector.runner,
+                    egress_fetcher=self.collector.egress_fetcher,
+                    on_verified_success=_on_success,
+                )
+                cmd_label = str(hop_bin)
             self.collector.invalidate_settings_cache()
             summary_lines = [
                 f"ok: {res.ok}",
@@ -740,13 +778,21 @@ class Dashboard:
                 f"pre_ip: {res.pre_ip or '—'}",
                 f"post_ip: {res.post_ip or '—'}",
             ]
+            if res.colo:
+                summary_lines.append(f"colo: {res.colo}")
+            if res.opencode_ok:
+                summary_lines.append("opencode.ai: reachable")
+            if res.resumed_sessions:
+                summary_lines.append(f"resumed_sessions: {res.resumed_sessions}")
+            if res.recycled_burnt:
+                summary_lines.append("recycled_burnt: true")
             if res.burnt:
                 summary_lines.append("burnt: true")
             if res.error:
                 summary_lines.append(f"error: {res.error}")
             self._record_command(
                 "Hop (verified IP rotation)",
-                str(hop_bin),
+                cmd_label,
                 0 if res.ok else 1,
                 "\n".join(summary_lines),
                 "",
@@ -763,8 +809,11 @@ class Dashboard:
                         post_ip=res.post_ip,
                         verified=True,
                     )
-                self.add_activity("ok", f"Hop verified ({res.post_ip}) in {res.duration_s:.1f}s ({res.attempts} tries)")
-                self.set_status(f"Hop verified: {res.post_ip} ({res.duration_s:.1f}s)", "ok", 5.0)
+                extra = f" · {res.colo}" if res.colo else ""
+                if res.resumed_sessions:
+                    extra += f" · resumed {res.resumed_sessions}"
+                self.add_activity("ok", f"Hop verified ({res.post_ip}{extra}) in {res.duration_s:.1f}s ({res.attempts} tries)")
+                self.set_status(f"Hop verified: {res.post_ip}{extra} ({res.duration_s:.1f}s)", "ok", 5.0)
             else:
                 self.collector.record_hop(
                     ok=False,
@@ -1096,7 +1145,7 @@ class Dashboard:
                     errors += 1
                     detail = run_err or err.strip() or f"exit {rc}"
                     if "access is denied" in detail.lower():
-                        detail = f"{detail} (re-run sethop-dash as Administrator to stop an elevated process)"
+                        detail = f"{detail} (re-run sethop as Administrator to stop an elevated process)"
                     logs.append(detail)
                 else:
                     logs.append("openhop.exe stopped")
@@ -1596,7 +1645,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="Print a schema-versioned JSON snapshot (no blessed)")
     parser.add_argument("--watch", nargs="?", const=-1.0, default=None, type=float, metavar="SEC", help="Stream JSONL snapshots on stdout")
     parser.add_argument("--metrics", nargs="?", const="127.0.0.1:9100", default=None, metavar="HOST:PORT", help="Serve Prometheus /metrics and /healthz")
-    parser.add_argument("--web", nargs="?", const="127.0.0.1:9190", default=None, metavar="HOST:PORT", help="Serve pixel-cyber local web dashboard (default: 127.0.0.1:9190)")
+    parser.add_argument("--web", nargs="?", const="127.0.0.1:9190", default=None, metavar="HOST:PORT", help="Launch pixel-cyber local web dashboard in background (default: 127.0.0.1:9190)")
+    parser.add_argument("--web-stop", action="store_true", help="Stop the background local web dashboard")
+    parser.add_argument("--web-status", action="store_true", help="Show status and URL of the background local web dashboard")
+    parser.add_argument("--foreground", action="store_true", help="Keep --web running in the foreground instead of detaching")
     parser.add_argument("--open", action="store_true", dest="open_browser", help="Open the local web dashboard URL in your default browser")
     parser.add_argument("--agent", action="store_true", help="Run explicit local collector agent over Unix socket / token TCP")
     parser.add_argument("--attach", action="store_true", help="Attach TUI to a running local --agent (falls back if absent)")
@@ -1631,7 +1683,7 @@ def _run_watch(collector: Collector, interval: float) -> int:
                 sys.stdout.write(json.dumps(snap.to_dict(), sort_keys=True) + "\n")
                 sys.stdout.flush()
             except Exception as exc:
-                print(f"sethop-dash: refresh error: {exc}", file=sys.stderr)
+                print(f"sethop: refresh error: {exc}", file=sys.stderr)
             if stop.wait(interval):
                 break
     finally:
@@ -1647,7 +1699,50 @@ def _run_watch(collector: Collector, interval: float) -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
 
-    # Headless, web & agent modes never import blessed.
+    # Handle detached web lifecycle before acquiring Collector/writer.lock.
+    if args.web_stop or args.web_status or (args.web is not None and not args.foreground):
+        from ..web_server import start_web_daemon, stop_web_daemon, web_daemon_status
+
+        paths = Paths.resolve(config_path=args.config)
+        if args.web_stop:
+            rc, msg = stop_web_daemon(paths)
+            if args.json:
+                print(json.dumps({"ok": rc == 0, "message": msg}, sort_keys=True))
+            else:
+                print(msg)
+            return rc
+        if args.web_status:
+            st = web_daemon_status(paths)
+            if args.json:
+                print(json.dumps(st, indent=2, sort_keys=True))
+            elif st["running"]:
+                print(f"sethop web dashboard running (PID {st['pid']}): {st['url']}")
+                print("Stop anytime with: sethop web stop")
+            else:
+                print("sethop web dashboard is not running")
+            return 0 if st["running"] else 1
+        rc, st = start_web_daemon(
+            paths,
+            bind=args.web,
+            refresh_interval=args.refresh,
+            open_browser=args.open_browser,
+            config_path=args.config,
+            profile=args.profile,
+            theme=args.theme,
+        )
+        if args.json:
+            print(json.dumps(st, indent=2, sort_keys=True))
+        elif rc == 0:
+            if st.get("warning"):
+                print(f"sethop: {st['warning']}", file=sys.stderr)
+            label = "already running" if st.get("reused") else "running in background"
+            print(f"sethop pixel-cyber web dashboard ({label}, PID {st['pid']}): {st['url']}")
+            print("You can close this terminal — stop anytime with: sethop web stop")
+        else:
+            print(f"sethop: {st.get('error', 'failed to start web dashboard')}", file=sys.stderr)
+        return rc
+
+    # Headless, web (foreground) & agent modes never import blessed.
     if args.json or args.watch is not None or args.metrics is not None or args.web is not None or args.agent:
         paths = Paths.resolve(config_path=args.config)
         cli_overrides: Dict[str, Any] = {}
@@ -1657,16 +1752,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             cli_overrides.setdefault("ui", {})["theme"] = args.theme
         cfg = load_config(paths=paths, config_path=args.config, profile=args.profile, cli_overrides=cli_overrides or None)
         for err_msg in cfg.errors:
-            print(f"sethop-dash: config error: {err_msg}", file=sys.stderr)
+            print(f"sethop: config error: {err_msg}", file=sys.stderr)
         for warn_msg in cfg.warnings:
-            print(f"sethop-dash: config warning: {warn_msg}", file=sys.stderr)
+            print(f"sethop: config warning: {warn_msg}", file=sys.stderr)
         interval = max(1.0, min(30.0, float(cfg.get("collector", "refresh_interval", 2.0))))
         if args.watch is not None and args.watch > 0:
             interval = max(0.5, min(300.0, float(args.watch)))
 
         with Collector(paths=paths, config=cfg, script_dir=Path(__file__).resolve().parent, acquire_lock=True) as collector:
             if collector.read_only:
-                print(f"sethop-dash: {collector.writer_status}", file=sys.stderr)
+                print(f"sethop: {collector.writer_status}", file=sys.stderr)
             if args.json:
                 snap = collector.refresh(force_egress=True)
                 print(json.dumps(snap.to_dict(), indent=2, sort_keys=True))
@@ -1691,7 +1786,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             from ..metrics import serve_metrics
 
             def _announce(host: str, port: int) -> None:
-                print(f"sethop-dash metrics listening on http://{host}:{port}/metrics", file=sys.stderr)
+                print(f"sethop metrics listening on http://{host}:{port}/metrics", file=sys.stderr)
 
             return serve_metrics(collector, bind=args.metrics, refresh_interval=interval, on_started=_announce)
 

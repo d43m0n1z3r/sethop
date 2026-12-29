@@ -82,17 +82,26 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "patterns": list(DEFAULT_QUOTA_PATTERNS),
     },
     "heal": {
-        "enabled": False,
+        "enabled": True,
         "cooldown_seconds": 120,
         "max_attempts_per_hour": 3,
         "proxy_down_samples": 3,
         "service_down_samples": 3,
         "flap_threshold": 4,
         "flap_window_seconds": 300,
-        "hop_max_retries": 3,
-        "hop_backoff_base": 2.0,
-        "hop_backoff_cap": 30.0,
+        "hop_max_retries": 5,
+        "hop_backoff_base": 1.0,
+        "hop_backoff_cap": 10.0,
         "skip_while_paused": True,
+    },
+    "router": {
+        "native_hop": True,
+        "verify_opencode": True,
+        "auto_resume": True,
+        "connect_timeout": 18.0,
+        "poll_interval": 1.5,
+        "cooldown_seconds": 45,
+        "hunt_gap_seconds": 5,
     },
     "notifications": {
         "enabled": False,
@@ -414,6 +423,15 @@ def _validate_section_types(
     check_num_range("heal", "hop_backoff_base", 0.5, 60.0)
     check_num_range("heal", "hop_backoff_cap", 1.0, 600.0)
     check_bool("heal", "skip_while_paused")
+
+    # router
+    check_bool("router", "native_hop")
+    check_bool("router", "verify_opencode")
+    check_bool("router", "auto_resume")
+    check_num_range("router", "connect_timeout", 3.0, 120.0)
+    check_num_range("router", "poll_interval", 0.5, 30.0)
+    check_num_range("router", "cooldown_seconds", 5, 600, integer=True)
+    check_num_range("router", "hunt_gap_seconds", 1, 120, integer=True)
 
     # notifications
     check_bool("notifications", "enabled")

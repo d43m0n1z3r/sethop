@@ -14,6 +14,41 @@ from .config import redact_mapping
 from .paths import Paths
 from .util import atomic_write_text
 
+try:
+    import fcntl as _fcntl
+except ImportError:  # Windows
+    _fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # POSIX
+    _msvcrt = None  # type: ignore[assignment]
+
+
+def _acquire_file_lock(lock_fh: Any) -> bool:
+    """Acquire an exclusive advisory lock using fcntl (POSIX) or msvcrt (Windows)."""
+    if _fcntl is not None:
+        _fcntl.flock(lock_fh.fileno(), _fcntl.LOCK_EX)
+        return True
+    if _msvcrt is not None:
+        lock_fh.seek(0, os.SEEK_END)
+        if lock_fh.tell() == 0:
+            lock_fh.write(b"\0")
+            lock_fh.flush()
+        lock_fh.seek(0)
+        _msvcrt.locking(lock_fh.fileno(), _msvcrt.LK_LOCK, 1)
+        return True
+    return False
+
+
+def _release_file_lock(lock_fh: Any) -> None:
+    """Release an exclusive advisory lock acquired with _acquire_file_lock."""
+    if _fcntl is not None:
+        _fcntl.flock(lock_fh.fileno(), _fcntl.LOCK_UN)
+    elif _msvcrt is not None:
+        lock_fh.seek(0)
+        _msvcrt.locking(lock_fh.fileno(), _msvcrt.LK_UNLCK, 1)
+
 STATE_SCHEMA = 1
 SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
@@ -222,14 +257,31 @@ class HistoryStore:
         }
         line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
         raw = line.encode("utf-8")
+        lock_fh = None
+        locked = False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if _fcntl is not None or _msvcrt is not None:
+                lock_path = self.path.with_name(f".{self.path.name}.lock")
+                lock_fh = lock_path.open("a+b")
+                locked = _acquire_file_lock(lock_fh)
             self._rotate_if_needed(len(raw))
             with self.path.open("ab") as fh:
                 fh.write(raw)
             return True
         except OSError:
             return False
+        finally:
+            if lock_fh is not None:
+                if locked:
+                    try:
+                        _release_file_lock(lock_fh)
+                    except OSError:
+                        pass
+                try:
+                    lock_fh.close()
+                except OSError:
+                    pass
 
     def read_events(
         self,

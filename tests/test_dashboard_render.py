@@ -379,6 +379,24 @@ class DashboardRenderTests(unittest.TestCase):
             self.assertIn("falling back to --once", proc.stderr)
             self.assertIn("sethop", proc.stdout)
 
+    def test_web_status_hint_uses_unified_sethop_command(self) -> None:
+        from unittest import mock
+        from sethop.dashboard import app as dash_app
+
+        buf = io.StringIO()
+        fake_st = {
+            "running": True,
+            "pid": 1234,
+            "host": "127.0.0.1",
+            "port": 9190,
+            "url": "http://127.0.0.1:9190/?token=abc",
+        }
+        with mock.patch("sethop.web_server.web_daemon_status", return_value=fake_st), \
+            mock.patch("sys.stdout", buf):
+            rc = dash_app.main(["--web-status"])
+        self.assertEqual(rc, 0)
+        self.assertIn("sethop web stop", buf.getvalue())
+
     def test_agent_ipc_auth_permissions_and_absent_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             paths = make_paths(Path(td), platform="linux")

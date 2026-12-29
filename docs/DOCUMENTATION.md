@@ -1,6 +1,6 @@
 # sethop Documentation
 
-Complete documentation for the openhop automated setup project (**sethop v1.7.0**).
+Complete documentation for the openhop automated setup project (**sethop v1.8.0**).
 
 ---
 
@@ -91,7 +91,12 @@ All automation logic lives in the stdlib-only `sethop` package, invoked as `pyth
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Subcommands: `status`, `version`, `verify`, `toggle`, `update`, `uninstall`, `sudoers`, `install-files`, manifest helpers, `detect-mode` |
+| `cli.py` | Unified CLI entry point (`sethop` launches TUI; subcommands: `dash`/`tui`/`dashboard`, `watch`, `metrics`, `agent`, `status`, `version`, `verify`, `toggle`, `update`, `uninstall`, `sudoers`, `install-files`, `config`, `history`, `stats`, `usage`, `hop`, `guard`, `diagnostics`, `report`, `web`, manifest helpers, `detect-mode`) |
+| `router.py` | Native `MASQUE`-enforcing hop engine, burnt `/64` pool, `opencode.ai` readiness probe, drafts clearing, stuck-session auto-resume, and fast `1.5s` `NativeGuard` daemon |
+| `usage.py` | Unified read-only `opencode.db` AI usage + routing metrics & efficiency tracker (`UsageTracker`) |
+| `heal.py` | Default-on safe self-healing policy (`unlimited` mode only, `masque_drift`, cooldowns, circuit breaker) and verified hop retry wrapper |
+| `web_server.py` | Authenticated loopback HTTP + SSE web dashboard server with background daemon lifecycle (`start_web_daemon`, `stop_web_daemon`, `web_daemon_status`), `/api/usage`, `/api/health`, and `/api/action/shutdown` |
+| `metrics.py` | Prometheus text exposition formatter (including `sethop_usage_*` gauges) and loopback `/metrics` + `/healthz` server |
 | `install.py` | Verified file installation, manifest recording, install verification, atomic update flow |
 | `uninstall.py` | Manifest-driven rollback, verified `opencode` restore, ownership-checked sudoers cleanup, discovery fallback |
 | `core.py` | Mode detection, lane shim install/restore, narrowed sudoers generation/validation, launchd helpers |
@@ -117,6 +122,25 @@ Installers and toggle/uninstall scripts are thin entry points that delegate to t
 | openhop | Executable | `%LOCALAPPDATA%\sethop\openhop.exe` |
 | Services | Windows Services | `warp-svc`, `openhop background` |
 | Configuration | Registry | `HKCU\Software\openhop` |
+
+#### sethop Routing, Usage & Web Commands (All Platforms)
+
+```bash
+sethop hop                                  # Native fast hop + opencode.ai check + auto-resume
+sethop hop --no-resume --json               # JSON output without sending 'continue'
+sethop guard start                          # Start fast 1.5s native Python guard daemon
+sethop guard status                         # Check native guard PID
+sethop guard stop                           # Stop native guard daemon
+sethop usage --days 7                       # Unified AI (opencode.db) + routing usage
+sethop usage --json                         # Machine-readable usage JSON
+sethop web --open                           # Start/reuse background web dashboard & open URL
+sethop web status                           # Show web daemon PID & URL
+sethop web url                              # Print bare web URL if running
+sethop web stop                             # Stop background web dashboard
+sethop dash --json                          # Single JSON snapshot (sethop-dash alias also works)
+sethop watch 5                              # Stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100        # Serve Prometheus /metrics & /healthz
+```
 
 #### Linux
 
@@ -150,6 +174,25 @@ Installers and toggle/uninstall scripts are thin entry points that delegate to t
 | Configuration | JSON | `~/.local/share/opencode-unlimited/config.json` |
 
 ### Service Architecture
+
+#### sethop Routing, Usage & Web Commands (All Platforms)
+
+```bash
+sethop hop                                  # Native fast hop + opencode.ai check + auto-resume
+sethop hop --no-resume --json               # JSON output without sending 'continue'
+sethop guard start                          # Start fast 1.5s native Python guard daemon
+sethop guard status                         # Check native guard PID
+sethop guard stop                           # Stop native guard daemon
+sethop usage --days 7                       # Unified AI (opencode.db) + routing usage
+sethop usage --json                         # Machine-readable usage JSON
+sethop web --open                           # Start/reuse background web dashboard & open URL
+sethop web status                           # Show web daemon PID & URL
+sethop web url                              # Print bare web URL if running
+sethop web stop                             # Stop background web dashboard
+sethop dash --json                          # Single JSON snapshot (sethop-dash alias also works)
+sethop watch 5                              # Stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100        # Serve Prometheus /metrics & /healthz
+```
 
 #### Linux (systemd)
 
@@ -380,6 +423,25 @@ Similar to Linux, with these differences:
 
 ### Toggle Command Reference
 
+#### sethop Routing, Usage & Web Commands (All Platforms)
+
+```bash
+sethop hop                                  # Native fast hop + opencode.ai check + auto-resume
+sethop hop --no-resume --json               # JSON output without sending 'continue'
+sethop guard start                          # Start fast 1.5s native Python guard daemon
+sethop guard status                         # Check native guard PID
+sethop guard stop                           # Stop native guard daemon
+sethop usage --days 7                       # Unified AI (opencode.db) + routing usage
+sethop usage --json                         # Machine-readable usage JSON
+sethop web --open                           # Start/reuse background web dashboard & open URL
+sethop web status                           # Show web daemon PID & URL
+sethop web url                              # Print bare web URL if running
+sethop web stop                             # Stop background web dashboard
+sethop dash --json                          # Single JSON snapshot (sethop-dash alias also works)
+sethop watch 5                              # Stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100        # Serve Prometheus /metrics & /healthz
+```
+
 #### Linux / macOS
 
 ```bash
@@ -469,7 +531,7 @@ sethop uninstall --yes --purge
 
 ### Versioning
 
-- Package version: `sethop.__version__ = "1.7.0"` in `sethop/__init__.py`
+- Package version: `sethop.__version__ = "1.8.0"` in `sethop/__init__.py`
 - Release metadata: `release.json` (`schema: 1`, `version`, per-file SHA-256 `files`, pinned `upstream` openhop source and Windows exe metadata)
 - Pinned upstream: openhop source `e796fe9` (`https://openhop.cfd/download/openhop-source-e796fe9.zip`, SHA-256 `b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a`); Windows `openhop.exe` `4.1.4` (`https://openhop.cfd/download/openhop.exe`, SHA-256 `65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a`)
 - `scripts/generate_release.py` walks tracked files (`sethop/**/*.py`, `sethop/web/*.{html,css,js}`, `dashboard/dashboard.py`, `installers/toggle.*`, `installers/uninstall.*`), writes `release.json`, and updates installer pins
@@ -584,6 +646,25 @@ warp-cli settings
 
 ### openhop Configuration Files
 
+#### sethop Routing, Usage & Web Commands (All Platforms)
+
+```bash
+sethop hop                                  # Native fast hop + opencode.ai check + auto-resume
+sethop hop --no-resume --json               # JSON output without sending 'continue'
+sethop guard start                          # Start fast 1.5s native Python guard daemon
+sethop guard status                         # Check native guard PID
+sethop guard stop                           # Stop native guard daemon
+sethop usage --days 7                       # Unified AI (opencode.db) + routing usage
+sethop usage --json                         # Machine-readable usage JSON
+sethop web --open                           # Start/reuse background web dashboard & open URL
+sethop web status                           # Show web daemon PID & URL
+sethop web url                              # Print bare web URL if running
+sethop web stop                             # Stop background web dashboard
+sethop dash --json                          # Single JSON snapshot (sethop-dash alias also works)
+sethop watch 5                              # Stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100        # Serve Prometheus /metrics & /healthz
+```
+
 #### Linux / macOS
 
 ```
@@ -620,20 +701,27 @@ The sethop includes an interactive CLI dashboard for real-time monitoring of you
 
 ### Starting the Dashboard
 
-**Linux / macOS:**
+**Terminal UI (TUI)** (`sethop-dash` remains available as a backwards-compatible alias):
 ```bash
-# From the project directory
+# Linux / macOS
+sethop                  # or: sethop dash
 ./dashboard/dashboard-launcher.sh
 
-# Or if installed to system
-sethop-dash
+# Windows
+sethop                  # or: sethop dash
+dashboard\dashboard.bat
 ```
 
-**Windows:**
-```cmd
-# From the project directory
-dashboard.bat
+**Pixel-Cyber Web Dashboard (detaches in background by default):**
+```bash
+sethop web --open                 # Start in background & open browser (or reuse live instance)
+sethop web status                 # Show PID, state, and URL
+sethop web url                    # Print URL only (exit 1 if stopped)
+sethop web stop                   # Graceful HTTP shutdown (SIGTERM/taskkill fallback)
+sethop web --foreground           # Optional blocking foreground mode
 ```
+
+State is persisted in `web.json` (`0600` on POSIX) and logs in `web.log` under `state_dir`. Re-running `sethop web` while already running reuses the existing instance and prints its URL. You can also toggle the native guard daemon or stop the server from the browser via the web UI controls.
 
 ### Dashboard Features
 
@@ -644,8 +732,8 @@ The dashboard displays:
 - **Platform & Mode:** Shows current platform (Windows/Linux/macOS) and mode (unlimited/account)
 - **WARP Status:** Connection status (connected/disconnected/not installed) and egress IP
 - **Services:** Status of systemd services (Linux), launchd agents (macOS), or Windows Services
-- **Statistics:** Rotation count and last quota hit time
-- **Auto-refresh:** Updates every 2 seconds
+- **Statistics & Usage:** Rotation count, quota hits, UTC reset countdown, and unified AI + routing usage (`[a] Stats` in TUI, **Usage tracking** card in Web Analytics tab with 7d/30d selector, daily token chart, top models, and tokens/hop)
+- **Auto-refresh:** Updates every 2 seconds (SSE live push in the web dashboard)
 
 #### Visual Indicators
 
@@ -701,6 +789,25 @@ Main loop:
 - WARP status via `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\warp-cli.exe status`
 - Services checked via Windows Services
 - Logs in `%LOCALAPPDATA%\openhop\logs\`
+
+#### sethop Routing, Usage & Web Commands (All Platforms)
+
+```bash
+sethop hop                                  # Native fast hop + opencode.ai check + auto-resume
+sethop hop --no-resume --json               # JSON output without sending 'continue'
+sethop guard start                          # Start fast 1.5s native Python guard daemon
+sethop guard status                         # Check native guard PID
+sethop guard stop                           # Stop native guard daemon
+sethop usage --days 7                       # Unified AI (opencode.db) + routing usage
+sethop usage --json                         # Machine-readable usage JSON
+sethop web --open                           # Start/reuse background web dashboard & open URL
+sethop web status                           # Show web daemon PID & URL
+sethop web url                              # Print bare web URL if running
+sethop web stop                             # Stop background web dashboard
+sethop dash --json                          # Single JSON snapshot (sethop-dash alias also works)
+sethop watch 5                              # Stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100        # Serve Prometheus /metrics & /healthz
+```
 
 #### Linux
 
@@ -872,7 +979,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.7.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
+The generated file is headed `# Managed by sethop 1.8.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
 
 #### Rate Limits Persist / All Cloudflare `/64` Blocks Used Up
 
@@ -978,6 +1085,12 @@ sethop/
 │   ├── __main__.py     # python3 -m sethop entry point
 │   ├── cli.py          # Subcommands and argument parser
 │   ├── core.py         # Shim, narrowed sudoers, launchd, mode detection
+│   ├── router.py       # Native fast hop, burnt /64 pool, opencode.ai probe, auto-resume & guard
+│   ├── usage.py        # Read-only opencode.db + routing usage & efficiency tracker
+│   ├── heal.py         # Default-on safe self-healing (masque_drift) & verified hop retries
+│   ├── metrics.py      # Prometheus exporter (incl. usage gauges) & /metrics server
+│   ├── web_server.py   # Authenticated loopback web dashboard + daemon lifecycle
+│   ├── web/            # Offline pixel-cyber UI (index.html, style.css, app.js)
 │   ├── install.py      # Verified install, manifest write, update
 │   ├── integrity.py    # SHA-256 verification, release schema validation
 │   ├── manifest.py     # Install manifest helpers
@@ -994,6 +1107,9 @@ sethop/
 ├── tests/              # Isolated unittest/pytest suite (temp HOME, mocks)
 │   ├── support.py      # Paths fixture, fake release tree, mock runners/fetchers
 │   ├── test_core.py
+│   ├── test_router.py
+│   ├── test_usage.py
+│   ├── test_web.py
 │   ├── test_install.py
 │   ├── test_uninstall.py
 │   ├── test_cli.py
@@ -1183,6 +1299,25 @@ When requesting features:
 
 ### Useful Commands
 
+#### sethop Routing, Usage & Web Commands (All Platforms)
+
+```bash
+sethop hop                                  # Native fast hop + opencode.ai check + auto-resume
+sethop hop --no-resume --json               # JSON output without sending 'continue'
+sethop guard start                          # Start fast 1.5s native Python guard daemon
+sethop guard status                         # Check native guard PID
+sethop guard stop                           # Stop native guard daemon
+sethop usage --days 7                       # Unified AI (opencode.db) + routing usage
+sethop usage --json                         # Machine-readable usage JSON
+sethop web --open                           # Start/reuse background web dashboard & open URL
+sethop web status                           # Show web daemon PID & URL
+sethop web url                              # Print bare web URL if running
+sethop web stop                             # Stop background web dashboard
+sethop dash --json                          # Single JSON snapshot (sethop-dash alias also works)
+sethop watch 5                              # Stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100        # Serve Prometheus /metrics & /healthz
+```
+
 #### Linux
 
 ```bash
@@ -1249,6 +1384,8 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Release metadata copy | `%LOCALAPPDATA%\sethop\release.json` | `~/.local/share/sethop/release.json` | `~/.local/share/sethop/release.json` |
 | sethop config | `%APPDATA%\sethop\config.toml` | `~/.config/sethop/config.toml` | `~/.config/sethop/config.toml` |
 | sethop history / state / lock | `%LOCALAPPDATA%\sethop\{history.jsonl,state.json,writer.lock}` | `~/.local/state/sethop/{history.jsonl,state.json,writer.lock}` | `~/.local/state/sethop/{history.jsonl,state.json,writer.lock}` |
+| sethop web & guard state | `%LOCALAPPDATA%\sethop\{web.json,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.log,guard.json}` |
+| OpenCode DB (read-only) | `%LOCALAPPDATA%\opencode\opencode.db` | `~/.local/share/opencode/opencode.db` | `~/.local/share/opencode/opencode.db` |
 | Install manifest | `%LOCALAPPDATA%\sethop\install-manifest.json` | `~/.local/state/sethop/install-manifest.json` | `~/.local/state/sethop/install-manifest.json` |
 | Installer log | — | `~/.local/state/sethop/install.log` | `~/.local/state/sethop/install.log` |
 | Legacy dashboard state | `%LOCALAPPDATA%\sethop\dashboard-state.json` | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` |
@@ -1259,7 +1396,7 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Logs | `%LOCALAPPDATA%\openhop\logs\` | `~/.local/share/opencode-unlimited/logs/` | `~/.local/share/opencode-unlimited/logs/` |
 | Services | Windows Services | systemd | launchd |
 
-### Advanced Features Reference (v1.1.0 – v1.7.0)
+### Advanced Features Reference (v1.1.0 – v1.8.0)
 
 #### State & Configuration Paths
 
@@ -1271,8 +1408,19 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 
 #### Configuration & Profiles
 
-Sections supported in `config.toml`: `[ui]`, `[keys]`, `[collector]`, `[history]`, `[quota]`, `[heal]`, `[notifications]`, `[diagnostics]`, `[updates]`, and named `[profiles.<name>]`.
+Sections supported in `config.toml`: `[ui]`, `[keys]`, `[collector]`, `[history]`, `[quota]`, `[heal]`, `[router]`, `[notifications]`, `[diagnostics]`, `[updates]`, and named `[profiles.<name>]`.
 Precedence: **CLI flags > environment variables > selected profile > config file > defaults**.
+
+```toml
+[router]
+native_hop = true          # Use native Python hop engine instead of shell script
+verify_opencode = true     # Verify HTTPS reachability to opencode.ai via proxy
+auto_resume = true         # Clear drafts.sqlite and resume stuck OpenCode chats
+connect_timeout = 18.0     # Fast 0.5s readiness polling timeout (seconds)
+poll_interval = 1.5        # Native guard log polling interval (seconds)
+cooldown_seconds = 45      # Normal gap between guard-triggered hops
+hunt_gap_seconds = 5       # Gap while hunting for an unburnt /64 prefix
+```
 
 ```bash
 sethop config validate
@@ -1282,16 +1430,23 @@ sethop config show --effective --profile work
 #### Headless Observability, Web Dashboard & Local Agent
 
 ```bash
-sethop web --open                      # pixel-cyber local web UI (127.0.0.1:9190)
-sethop-dash --web=127.0.0.1:9195       # alternate bind address
-sethop-dash --json
-sethop-dash --watch=5
-sethop-dash --metrics=127.0.0.1:9100   # serves /metrics and /healthz
-sethop-dash --agent                    # explicit local IPC agent (0600 socket / token TCP)
-sethop-dash --attach                   # attach TUI to running agent (falls back if absent)
+sethop web --open                      # background pixel-cyber web UI (127.0.0.1:9190)
+sethop web status                      # check PID & URL
+sethop web stop                        # graceful stop (SIGTERM/taskkill fallback)
+sethop web --bind 127.0.0.1:9195       # alternate bind address (detaches by default)
+sethop web --foreground                # optional blocking foreground mode
+sethop dash --json                     # single JSON snapshot
+sethop watch 5                         # stream JSONL snapshots every 5s
+sethop metrics --bind 127.0.0.1:9100   # serves /metrics (incl. sethop_usage_*) and /healthz
+sethop agent                           # explicit local IPC agent (0600 socket / token TCP)
+sethop dash --attach                   # attach TUI to running agent (falls back if absent)
 ```
 
-The web dashboard (`sethop/web_server.py` + `sethop/web/`) uses only the Python standard library and offline vanilla HTML/CSS/JS, binds strictly to loopback by default, enforces a per-session random auth token (`HttpOnly; SameSite=Strict` cookie) + `Origin` CSRF check on `POST`, and provides full parity with `sethop-dash` across Linux, macOS, and Windows.
+*(Note: `sethop-dash` remains installed as a backwards-compatible alias for `sethop dash`.)*
+
+The web dashboard (`sethop/web_server.py` + `sethop/web/`) uses only the Python standard library and offline vanilla HTML/CSS/JS, binds strictly to loopback by default, enforces a per-session random auth token (`HttpOnly; SameSite=Strict` cookie) + `Origin` CSRF check on `POST` (including `/api/action/shutdown` and native guard start/stop toggles), exposes only `GET /api/health` unauthenticated, and provides full parity with the `sethop` TUI across Linux, macOS, and Windows.
+
+Prometheus `/metrics` also exposes unified usage gauges: `sethop_usage_tokens_total{type="..."}`, `sethop_usage_sessions_total`, `sethop_usage_messages_total`, `sethop_usage_cost_usd`, and `sethop_usage_unique_egress_ips`.
 
 #### History, Diagnostics & Redacted Report
 
@@ -1309,7 +1464,8 @@ sethop report --output sethop-report.zip --redact-ips partial
 
 #### Safety Defaults
 
-- Auto-heal (`[heal].enabled`) and notifications (`[notifications].enabled`) are **disabled by default**.
+- Safe self-healing (`[heal].enabled = true` by default) runs **strictly in `unlimited` mode only** — it is always suppressed in `account` / `uninstalled` modes, while paused, or during manual actions, and protects against loops with cooldowns, exponential backoff, hourly caps, and a circuit breaker. It detects proxy drops, service failures, WARP flapping, and `masque_drift` (stopping `warp-taskbar.service` on Linux before restoring `MASQUE` + proxy mode).
+- Notifications (`[notifications].enabled`) remain **disabled by default**.
 - Passwordless sudoers contains **exact allow-list entries only** (never wildcards and never `warp-cli tunnel endpoint set`).
 - Webhook secrets are read exclusively from environment variables named in config and are redacted from reports, errors, and history.
 - Package-manager installs (Homebrew, Scoop, winget, AUR, pipx) own only the CLI/TUI package files; `sethop update` refuses self-replacement in package-owned mode.
@@ -1322,4 +1478,4 @@ sethop report --output sethop-report.zip --redact-ips partial
 
 ---
 
-*Last updated: December 2026 (sethop v1.7.0)*
+*Last updated: December 2026 (sethop v1.8.0)*

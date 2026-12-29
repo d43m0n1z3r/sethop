@@ -1,4 +1,4 @@
-"""Pure, blessed-free view renderers for sethop-dash."""
+"""Pure, blessed-free view renderers for sethop."""
 
 from __future__ import annotations
 
@@ -123,6 +123,7 @@ class RenderState:
     snapshot_mode: bool = False
     read_only: bool = False
     stats: Dict[str, Any] = field(default_factory=dict)
+    usage: Dict[str, Any] = field(default_factory=dict)
     diagnostics_data: Optional[Dict[str, Any]] = None
     paths_summary: List[Tuple[str, Optional[Path]]] = field(default_factory=list)
     keymap: Dict[str, str] = field(default_factory=dict)
@@ -618,6 +619,26 @@ def render_analytics_view(s: RenderState, width: int, height: int) -> List[str]:
         st("Burnt blocks", "fg_bright", "bold"),
         f"  Current {bb.get('current', 0)} · peak {bb.get('peak', 0)} · delta 24h {bb.get('delta_24h', 0):+d}",
     ]
+    usage = s.usage or {}
+    if usage:
+        oc = usage.get("opencode") or {}
+        win = oc.get("window") or {}
+        today = oc.get("today") or {}
+        rt = usage.get("routing") or {}
+        eff = usage.get("efficiency") or {}
+        body.extend([
+            "",
+            st(f"Usage ({usage.get('days', 7)}d / today)", "fg_bright", "bold"),
+            f"  Tokens: {int(win.get('tokens_total', 0) or 0):,} total (today {int(today.get('tokens_total', 0) or 0):,})",
+            f"  Breakdown: in {int(win.get('tokens_input', 0) or 0):,} · out {int(win.get('tokens_output', 0) or 0):,} · reason {int(win.get('tokens_reasoning', 0) or 0):,} · cache {int(win.get('tokens_cache_read', 0) or 0):,}",
+            f"  Activity: {int(win.get('sessions', 0) or 0)} sessions · {int(win.get('messages', 0) or 0)} msgs · ${float(win.get('cost_usd', 0.0) or 0.0):.4f}",
+            f"  Routing: {int(rt.get('unique_egress_ips', 0) or 0)} unique IPs · {int(rt.get('unique_prefixes', 0) or 0)} /64s"
+            + (f" · {int(eff['tokens_per_hop']):,} tok/hop" if eff.get("tokens_per_hop") is not None else ""),
+        ])
+        models = oc.get("models") or []
+        if models:
+            top_txt = " · ".join(f"{m['model']} ({int(m.get('tokens_total', 0) or 0):,})" for m in models[:3])
+            body.append(f"  Models: {top_txt}")
     lines.extend(render_scrollable_box(s, "Analytics & trends", body, width, body_h))
     lines.append("")
     lines.append(st("─" * width, "border"))

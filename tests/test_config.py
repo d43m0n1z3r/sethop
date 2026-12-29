@@ -80,7 +80,10 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(res.warnings, [])
             self.assertEqual(res.errors, [])
             self.assertEqual(res.data["ui"]["theme"], DEFAULT_CONFIG["ui"]["theme"])
-            self.assertFalse(res.data["heal"]["enabled"])
+            self.assertTrue(res.data["heal"]["enabled"])
+            self.assertTrue(res.data["router"]["native_hop"])
+            self.assertTrue(res.data["router"]["verify_opencode"])
+            self.assertTrue(res.data["router"]["auto_resume"])
             self.assertEqual(res.data["collector"]["proxy_port"], 40000)
 
     def test_precedence_cli_over_env_over_profile_over_file_over_defaults(self) -> None:

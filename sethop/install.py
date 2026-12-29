@@ -290,11 +290,11 @@ def install_files(
     set_manifest_files(manifest, entries)
     save_manifest(paths, manifest)
 
-    ok(f"CLI installed -> {paths.cli_launcher}")
+    ok(f"CLI installed -> {paths.cli_launcher} (run `sethop` or `sethop dash`)")
     if skip_dashboard:
         say("Dashboard installation skipped (--skip-dashboard)")
     else:
-        ok(f"Dashboard installed -> {paths.dashboard_launcher}")
+        ok(f"Dashboard alias installed -> {paths.dashboard_launcher} (alias for `sethop dash`)")
     ok(f"Toggle script installed -> {paths.toggle_script}")
     ok(f"Uninstaller installed -> {paths.uninstall_script}")
     pin = upstream.get("version")

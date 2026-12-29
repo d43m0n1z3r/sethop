@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compatibility entry point for sethop-dash (delegates to sethop.dashboard.app)."""
+"""Compatibility entry point for sethop dash / sethop-dash (delegates to sethop.dashboard.app)."""
 
 from __future__ import annotations
 

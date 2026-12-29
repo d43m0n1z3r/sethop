@@ -34,16 +34,16 @@ ALL_MONITORED_SERVICE_KEYS = frozenset(
 
 @dataclass
 class HealConfig:
-    enabled: bool = False
+    enabled: bool = True
     cooldown_seconds: float = 120.0
     max_attempts_per_hour: int = 3
     proxy_down_samples: int = 3
     service_down_samples: int = 3
     flap_threshold: int = 4
     flap_window_seconds: float = 300.0
-    hop_max_retries: int = 3
-    hop_backoff_base: float = 2.0
-    hop_backoff_cap: float = 30.0
+    hop_max_retries: int = 5
+    hop_backoff_base: float = 1.0
+    hop_backoff_cap: float = 10.0
     skip_while_paused: bool = True
     circuit_breaker_failures: int = 3
     circuit_breaker_reset_seconds: float = 600.0
@@ -53,16 +53,16 @@ class HealConfig:
         if not data:
             return cls()
         return cls(
-            enabled=bool(data.get("enabled", False)),
+            enabled=bool(data.get("enabled", True)),
             cooldown_seconds=float(data.get("cooldown_seconds", 120)),
             max_attempts_per_hour=int(data.get("max_attempts_per_hour", 3)),
             proxy_down_samples=int(data.get("proxy_down_samples", 3)),
             service_down_samples=int(data.get("service_down_samples", 3)),
             flap_threshold=int(data.get("flap_threshold", 4)),
             flap_window_seconds=float(data.get("flap_window_seconds", 300)),
-            hop_max_retries=int(data.get("hop_max_retries", 3)),
-            hop_backoff_base=float(data.get("hop_backoff_base", 2.0)),
-            hop_backoff_cap=float(data.get("hop_backoff_cap", 30.0)),
+            hop_max_retries=int(data.get("hop_max_retries", 5)),
+            hop_backoff_base=float(data.get("hop_backoff_base", 1.0)),
+            hop_backoff_cap=float(data.get("hop_backoff_cap", 10.0)),
             skip_while_paused=bool(data.get("skip_while_paused", True)),
             circuit_breaker_failures=int(data.get("circuit_breaker_failures", 3)),
             circuit_breaker_reset_seconds=float(data.get("circuit_breaker_reset_seconds", 600)),
@@ -109,6 +109,7 @@ class HealPolicy:
         self._jitter = jitter_fn or (lambda base: random.uniform(0.0, min(5.0, base * 0.1)))
 
         self._proxy_down_streak = 0
+        self._drift_streak = 0
         self._service_down_streaks: Dict[str, int] = {}
         self._last_warp_status: Optional[str] = None
         self._flap_events: Deque[float] = collections.deque()
@@ -200,6 +201,20 @@ class HealPolicy:
         else:
             self._proxy_down_streak = 0
 
+        # Track MASQUE / proxy-mode drift while connected in unlimited mode.
+        drifted = (
+            snapshot.mode == "unlimited"
+            and snapshot.warp_status == "connected"
+            and (
+                (bool(snapshot.warp_mode) and snapshot.warp_mode.lower() != "proxy")
+                or (bool(snapshot.warp_protocol) and snapshot.warp_protocol.lower() != "masque")
+            )
+        )
+        if drifted:
+            self._drift_streak += 1
+        else:
+            self._drift_streak = 0
+
         # Track service-down streaks across Linux, macOS, and Windows.
         monitored = MONITORED_SERVICES_BY_PLATFORM.get(snapshot.platform or "linux", ("guard", "keeper"))
         for svc in snapshot.services:
@@ -234,6 +249,12 @@ class HealPolicy:
                 "proxy_down",
                 "fix_proxy",
                 f"proxy :{snapshot.proxy_port} closed for {self._proxy_down_streak} consecutive samples",
+            )
+        elif self._drift_streak >= self.config.proxy_down_samples:
+            _maybe_add(
+                "masque_drift",
+                "fix_proxy",
+                f"WARP drifted to mode={snapshot.warp_mode or '?'} proto={snapshot.warp_protocol or '?'} for {self._drift_streak} consecutive samples",
             )
 
         for key in monitored:
@@ -293,6 +314,10 @@ class VerifiedHopResult:
     post_ip: str = ""
     burnt: bool = False
     error: str = ""
+    colo: str = ""
+    opencode_ok: bool = False
+    resumed_sessions: int = 0
+    recycled_burnt: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -303,6 +328,10 @@ class VerifiedHopResult:
             "post_ip": self.post_ip,
             "burnt": self.burnt,
             "error": self.error,
+            "colo": self.colo,
+            "opencode_ok": self.opencode_ok,
+            "resumed_sessions": self.resumed_sessions,
+            "recycled_burnt": self.recycled_burnt,
         }
 
 
@@ -322,12 +351,38 @@ def run_verified_hop(
     clock: Callable[[], float] = time.monotonic,
     burnt_override: Optional[Sequence[str]] = None,
     on_verified_success: Optional[Callable[[VerifiedHopResult], None]] = None,
+    warp_cli: Optional[Path] = None,
+    paths: Optional[Any] = None,
+    native: bool = False,
+    verify_opencode: bool = True,
+    auto_resume: bool = False,
 ) -> VerifiedHopResult:
     """Execute hop with post-hop egress verification and burnt IP/prefix rejection.
 
-    Only calls ``on_verified_success`` when the post-hop IP is present, changed
-    from the pre-hop IP, and not listed in the burnt IP/prefix set.
+    When ``native=True`` and ``warp_cli`` + ``paths`` are supplied, delegates to
+    ``sethop.router.run_native_hop``. Only calls ``on_verified_success`` when the
+    post-hop IP is present, changed from the pre-hop IP, and not burnt.
     """
+    if native and warp_cli is not None and paths is not None:
+        from .router import run_native_hop
+
+        return run_native_hop(
+            paths=paths,
+            warp_cli=warp_cli,
+            hop_bin=hop_bin,
+            proxy_host=proxy_host,
+            proxy_port=proxy_port,
+            max_retries=max_retries,
+            backoff_base=backoff_base,
+            backoff_cap=backoff_cap,
+            verify_opencode=verify_opencode,
+            auto_resume=auto_resume,
+            runner=runner,
+            egress_fetcher=egress_fetcher,
+            sleep_fn=sleep_fn,
+            clock=clock,
+            on_verified_success=on_verified_success,
+        )
     t0 = clock()
     pre = probe_egress_ip(proxy_host, proxy_port, via_proxy=True, fetcher=egress_fetcher)
     pre_ip = pre.ip
@@ -463,6 +518,13 @@ class HealEngine:
     def _run_fix_proxy(self) -> Tuple[bool, str]:
         if not self.warp_cli:
             return False, "warp-cli not found"
+        if self.platform == "linux":
+            try:
+                self.runner(["systemctl", "--user", "stop", "warp-taskbar.service"], timeout=5.0)
+            except TypeError:
+                self.runner(["systemctl", "--user", "stop", "warp-taskbar.service"])
+            except Exception:
+                pass
         for args in (
             ("tunnel", "protocol", "set", "MASQUE"),
             ("mode", "proxy"),

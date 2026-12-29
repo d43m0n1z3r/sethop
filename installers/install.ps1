@@ -1,7 +1,7 @@
 # sethop automated setup for Windows
 #
-# Installs Cloudflare WARP, openhop, sethop CLI, toggle/uninstall scripts, and
-# sethop-dash. All sethop files and openhop.exe are SHA-256 verified against
+# Installs Cloudflare WARP, openhop, unified sethop CLI/dashboard, and
+# toggle/uninstall scripts. All sethop files and openhop.exe are SHA-256 verified against
 # the pinned release metadata before use.
 #
 # Usage:
@@ -32,7 +32,7 @@ Usage:
 Options:
   -Account                 Install without routing (paid OpenCode accounts)
   -NoWarp                  Skip WARP and openhop routing setup
-  -SkipDashboard           Do not install sethop-dash
+  -SkipDashboard           Do not install the dashboard launcher alias (sethop-dash)
   -OpenhopSha256 <hex>     Override the pinned openhop.exe SHA-256
   -AllowUnverifiedOpenhop  Explicitly skip openhop.exe hash verification
   -Help                    Show this help and exit
@@ -78,7 +78,7 @@ $shareDir = "$env:LOCALAPPDATA\sethop"
 $openhopExe = "$shareDir\openhop.exe"
 $repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
 $openhopUrl = "https://openhop.cfd/download/openhop.exe"
-$SethopReleaseJsonSha256 = "bc2e96eb83db380e0fb22950d84d60e716fcee5b42f6c2f3aa5aa6d67fe1e938"
+$SethopReleaseJsonSha256 = "1393b5c230ef4f1798ea5dd870e8e70e0c1a1877817f16bd3808326477a2a425"
 
 $skipRouting = $Account -or $NoWarp
 $modeLabel = if ($Account) { "account" } elseif ($NoWarp) { "no-warp" } else { "unlimited" }
@@ -415,13 +415,14 @@ $warpPath = Find-WarpCli
 if ($warpPath) { Write-Ok "warp-cli verified ($warpPath)" } else { Write-Warn "warp-cli not found yet (check PATH or restart)" }
 if (Test-Path $openhopExe) { Write-Ok "openhop.exe verified ($openhopExe)" } else { Write-Fail "openhop.exe missing at $openhopExe" }
 
-Write-Box "Installation complete" "Run sethop-dash to monitor & control"
+Write-Box "Installation complete" "Run sethop (or sethop web) to monitor & control"
 Write-Host ""
 Write-Muted "Manual controls:"
-Write-Host "    openhop.exe --hop        " -ForegroundColor Cyan -NoNewline; Write-Host "force a fresh IP now" -ForegroundColor Gray
-Write-Host "    openhop.exe --doctor     " -ForegroundColor Cyan -NoNewline; Write-Host "run health diagnostics" -ForegroundColor Gray
+Write-Host "    sethop                   " -ForegroundColor Cyan -NoNewline; Write-Host "open interactive TUI (or sethop dash)" -ForegroundColor Gray
+Write-Host "    sethop web --open        " -ForegroundColor Cyan -NoNewline; Write-Host "open background pixel-cyber web dashboard" -ForegroundColor Gray
+Write-Host "    sethop hop               " -ForegroundColor Cyan -NoNewline; Write-Host "force a fresh verified IP now" -ForegroundColor Gray
 Write-Host "    sethop status            " -ForegroundColor Cyan -NoNewline; Write-Host "show mode, version and install health" -ForegroundColor Gray
 Write-Host "    sethop update            " -ForegroundColor Cyan -NoNewline; Write-Host "verify and install the latest sethop" -ForegroundColor Gray
 Write-Host "    sethop uninstall         " -ForegroundColor Cyan -NoNewline; Write-Host "remove sethop and restore opencode" -ForegroundColor Gray
-Write-Host "    sethop-dash              " -ForegroundColor Cyan -NoNewline; Write-Host "open interactive control panel" -ForegroundColor Gray
+Write-Host "    openhop.exe --doctor     " -ForegroundColor Cyan -NoNewline; Write-Host "run health diagnostics" -ForegroundColor Gray
 Write-Host ""

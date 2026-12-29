@@ -2,7 +2,7 @@
 # sethop automated setup for Linux and macOS
 #
 # Installs Cloudflare WARP, openhop, background services, toggle script,
-# and the interactive sethop-dash CLI.
+# and the unified sethop CLI/dashboard.
 #
 # Usage:
 #   ./installers/install.sh [options]
@@ -10,8 +10,8 @@
 #
 # Options:
 #   --account          Install without routing (for paid OpenCode accounts)
-#   --no-warp          Skip WARP and lane shim installation (still installs sethop-dash)
-#   --skip-dashboard   Skip installing sethop-dash
+#   --no-warp          Skip WARP and lane shim installation (still installs sethop)
+#   --skip-dashboard   Skip installing dashboard launcher alias (sethop-dash)
 #   --openhop-sha256 H Override the pinned openhop source archive SHA-256
 #   --allow-unverified-openhop  Explicitly skip openhop archive hash verification
 #   -h, --help         Show this help message
@@ -82,7 +82,7 @@ Usage:
 Options:
   --account          Install without routing (paid OpenCode accounts)
   --no-warp          Skip WARP and openhop routing setup
-  --skip-dashboard   Do not install sethop-dash
+  --skip-dashboard   Do not install the dashboard launcher alias (sethop-dash)
   --openhop-sha256 H Override the pinned openhop source archive SHA-256
   --allow-unverified-openhop  Explicitly skip openhop archive hash verification
   -h, --help         Show this help and exit
@@ -175,7 +175,7 @@ init_install_log() {
 REPO_RAW_BASE="${SETHOP_RELEASE_BASE:-https://raw.githubusercontent.com/d43m0n1z3r/sethop/main}"
 DASHBOARD_DIR="$SHARE_DIR"
 BIN_DIR="$HOME/.local/bin"
-SETHOP_RELEASE_JSON_SHA256="bc2e96eb83db380e0fb22950d84d60e716fcee5b42f6c2f3aa5aa6d67fe1e938"
+SETHOP_RELEASE_JSON_SHA256="1393b5c230ef4f1798ea5dd870e8e70e0c1a1877817f16bd3808326477a2a425"
 
 SOURCE_DIR=""
 TMP_PATHS=()
@@ -615,15 +615,16 @@ else
     warn "Proxy :40000 egress not verified yet (accept WARP ToS or connect WARP, then run doctor)"
 fi
 
-box "Installation complete" "Run sethop-dash to monitor & control"
+box "Installation complete" "Run sethop (or sethop web) to monitor & control"
 printf "\n"
 say "Next steps:"
 printf "    %bopencode%b                     launch OpenCode through openhop\n" "$C_ACCENT" "$C_RESET"
-printf "    %bsethop-dash%b                  open interactive control panel\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop%b                       open interactive TUI (or sethop dash)\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop web --open%b            open background pixel-cyber web dashboard\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop status%b                show mode, version and install health\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop hop%b                   force a fresh verified IP now\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop toggle account%b        switch between unlimited and direct mode\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop update%b                verify and install the latest sethop\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop uninstall%b             remove sethop and restore opencode\n" "$C_ACCENT" "$C_RESET"
-printf "    %bopencode-unlimited-hop%b       force a fresh IP now\n" "$C_ACCENT" "$C_RESET"
 printf "    %bopencode-unlimited-doctor%b    run health diagnostics\n" "$C_ACCENT" "$C_RESET"
 printf "\n"

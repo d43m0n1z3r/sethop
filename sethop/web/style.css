@@ -352,6 +352,28 @@ body.no-crt .scanlines {
   gap: 12px;
 }
 
+.telemetry-stats-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.deck-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-models-list {
+  margin-top: 12px;
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
 .stat-cell {
   display: flex;
   flex-direction: column;
@@ -426,9 +448,15 @@ body.no-crt .scanlines {
   color: var(--accent-ink);
 }
 
+.btn-danger {
+  color: var(--err);
+  border-color: var(--err);
+}
+
 .btn-danger:hover:not(:disabled) {
   border-color: var(--err);
-  color: var(--err);
+  background: var(--err);
+  color: var(--accent-ink);
 }
 
 .btn-xs {
@@ -486,6 +514,18 @@ body.no-crt .scanlines {
   background: var(--surface-alt);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+
+.bar-chart-flex {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.bar-chart-flex .bar-col {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .bar-col {
@@ -667,8 +707,14 @@ body.no-crt .scanlines {
   .grid-two, .telemetry-stats {
     grid-template-columns: minmax(0, 1fr);
   }
+  .telemetry-stats-four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .svc-row {
     grid-template-columns: 90px 92px minmax(0, 1fr);
+  }
+  .usage-row {
+    grid-template-columns: minmax(110px, 1fr) auto;
   }
 }
 

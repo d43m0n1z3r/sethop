@@ -27,7 +27,9 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -45,7 +47,15 @@ from .notify import Notifier, NotifyConfig
 from .paths import Paths
 from .probes import check_proxy_port, warp_cmd
 from .report import build_report
+from .router import (
+    guard_daemon_status,
+    run_native_hop,
+    start_guard_daemon,
+    stop_guard_daemon,
+)
+from .usage import UsageTracker
 from .util import (
+    atomic_write_text,
     is_sudo_incorrect_password,
     is_sudo_password_required,
     run_cmd,
@@ -127,6 +137,12 @@ class WebDashboardState:
             notify_fn=lambda ev, title, msg: self.notifier.enqueue(ev, title, msg),
             action_lock=self._action_lock,
         )
+        self.usage_tracker = UsageTracker(
+            self.paths,
+            history_store=self.collector.history,
+            config=self.config,
+            ttl_seconds=10.0,
+        )
 
         self.add_activity("info", f"Web dashboard ready ({self.platform})")
 
@@ -179,14 +195,19 @@ class WebDashboardState:
         reset_utc = str(self.config.get("quota", "reset_time_utc", "01:05"))
         return compute_stats(events, reset_time_utc=reset_utc)
 
+    def usage_data(self, days: int = 7) -> Dict[str, Any]:
+        return self.usage_tracker.get(days=days)
+
     def snapshot_payload(self) -> Dict[str, Any]:
         snap: Optional[Snapshot] = self.collector.last_snapshot
         snap_dict = snap.to_dict() if snap is not None else None
+        guard_status = guard_daemon_status(self.paths)
         with self.lock:
             return {
                 "sethop_version": __version__,
                 "seq": self._version_seq,
                 "snapshot": snap_dict,
+                "guard_daemon": guard_status,
                 "paused": self.paused,
                 "busy_action": self.busy_action,
                 "status_message": self.status_message,
@@ -366,6 +387,10 @@ class WebDashboardState:
             return self._action_start_services()
         if name == "stop_services":
             return self._action_stop_services()
+        if name == "guard_start":
+            return self._action_guard_start()
+        if name == "guard_stop":
+            return self._action_guard_stop()
         if name == "theme":
             chosen = str(data.get("theme", "dark")).lower()
             if chosen in ("dark", "light", "high-contrast", "mono"):
@@ -378,8 +403,11 @@ class WebDashboardState:
 
     def _action_hop(self) -> Tuple[bool, Dict[str, Any]]:
         resolved = self.collector.resolved_paths()
+        use_native = bool(self.config.get("router", "native_hop", True)) and (
+            resolved.warp_cli is not None and resolved.warp_cli.exists() and self.platform != "windows"
+        )
         hop_bin = resolved.hop_bin
-        if not hop_bin or not hop_bin.exists():
+        if not use_native and (not hop_bin or not hop_bin.exists()):
             msg = "opencode-unlimited-hop not found — run installer first" if self.platform != "windows" else "openhop.exe not found"
             self.add_activity("error", msg)
             return False, {"ok": False, "error": msg}
@@ -400,19 +428,42 @@ class WebDashboardState:
                     verified=True,
                 )
 
-            res = run_verified_hop(
-                platform=self.platform,
-                hop_bin=hop_bin,
-                proxy_host=self.proxy_host,
-                proxy_port=self.proxy_port,
-                guard_state_file=self.paths.guard_state_file,
-                max_retries=heal_cfg.hop_max_retries,
-                backoff_base=heal_cfg.hop_backoff_base,
-                backoff_cap=heal_cfg.hop_backoff_cap,
-                runner=self.collector.runner,
-                egress_fetcher=self.collector.egress_fetcher,
-                on_verified_success=_on_success,
-            )
+            if use_native:
+                res = run_native_hop(
+                    paths=self.paths,
+                    warp_cli=resolved.warp_cli,
+                    hop_bin=hop_bin,
+                    proxy_host=self.proxy_host,
+                    proxy_port=self.proxy_port,
+                    max_retries=heal_cfg.hop_max_retries,
+                    backoff_base=heal_cfg.hop_backoff_base,
+                    backoff_cap=heal_cfg.hop_backoff_cap,
+                    connect_timeout=float(self.config.get("router", "connect_timeout", 18.0)),
+                    verify_opencode=bool(self.config.get("router", "verify_opencode", True)),
+                    auto_resume=bool(self.config.get("router", "auto_resume", True)),
+                    reset_time_utc=str(self.config.get("quota", "reset_time_utc", "01:05")),
+                    runner=self.collector.runner,
+                    connector=self.collector.connector,
+                    egress_fetcher=self.collector.egress_fetcher,
+                    on_verified_success=_on_success,
+                )
+                cmd_label = "sethop native hop"
+            else:
+                res = run_verified_hop(
+                    platform=self.platform,
+                    hop_bin=hop_bin,  # type: ignore[arg-type]
+                    proxy_host=self.proxy_host,
+                    proxy_port=self.proxy_port,
+                    guard_state_file=self.paths.guard_state_file,
+                    max_retries=heal_cfg.hop_max_retries,
+                    backoff_base=heal_cfg.hop_backoff_base,
+                    backoff_cap=heal_cfg.hop_backoff_cap,
+                    runner=self.collector.runner,
+                    egress_fetcher=self.collector.egress_fetcher,
+                    on_verified_success=_on_success,
+                )
+                cmd_label = str(hop_bin)
+
             self.collector.invalidate_settings_cache()
             lines = [
                 f"ok: {res.ok}",
@@ -421,14 +472,25 @@ class WebDashboardState:
                 f"pre_ip: {res.pre_ip or '—'}",
                 f"post_ip: {res.post_ip or '—'}",
             ]
+            if res.colo:
+                lines.append(f"colo: {res.colo}")
+            if res.opencode_ok:
+                lines.append("opencode.ai: reachable")
+            if res.resumed_sessions:
+                lines.append(f"resumed_sessions: {res.resumed_sessions}")
+            if res.recycled_burnt:
+                lines.append("recycled_burnt: true")
             if res.error:
                 lines.append(f"error: {res.error}")
-            self._record_command("Hop (verified IP rotation)", str(hop_bin), 0 if res.ok else 1, "\n".join(lines), res.duration_s)
+            self._record_command("Hop (verified IP rotation)", cmd_label, 0 if res.ok else 1, "\n".join(lines), res.duration_s)
             if res.ok:
                 if not verified_recorded:
                     self.collector.record_hop(ok=True, duration_s=res.duration_s, attempts=res.attempts, pre_ip=res.pre_ip, post_ip=res.post_ip, verified=True)
-                self.add_activity("ok", f"Hop verified ({res.post_ip}) in {res.duration_s:.1f}s")
-                self.set_status(f"Hop verified: {res.post_ip}", "ok")
+                extra = f" · {res.colo}" if res.colo else ""
+                if res.resumed_sessions:
+                    extra += f" · resumed {res.resumed_sessions}"
+                self.add_activity("ok", f"Hop verified ({res.post_ip}{extra}) in {res.duration_s:.1f}s")
+                self.set_status(f"Hop verified: {res.post_ip}{extra}", "ok")
             else:
                 self.collector.record_hop(ok=False, duration_s=res.duration_s, attempts=res.attempts, pre_ip=res.pre_ip, post_ip=res.post_ip, verified=False, burnt=res.burnt, error=res.error)
                 self.notifier.enqueue("hop_failed", "sethop: hop failed", res.error or "verification failed")
@@ -707,6 +769,45 @@ class WebDashboardState:
         ok, msg = self._run_async("Stopping services", task)
         return ok, {"ok": ok, "message": msg}
 
+    def _action_guard_start(self) -> Tuple[bool, Dict[str, Any]]:
+        def task() -> None:
+            t0 = time.monotonic()
+            cfg_path = self.config.source_path if self.config.source_exists else None
+            rc, st = start_guard_daemon(
+                self.paths,
+                config_path=cfg_path,
+                profile=self.config.profile,
+            )
+            dur = time.monotonic() - t0
+            body = json.dumps(st, indent=2, sort_keys=True)
+            self._record_command("Start native guard", "sethop guard start", rc, body, dur)
+            if rc == 0 and st.get("running"):
+                pid = st.get("pid")
+                self.add_activity("ok", f"Native guard running (PID {pid})")
+                self.set_status(f"Native guard running (PID {pid})", "ok")
+            else:
+                detail = str(st.get("error") or f"exit {rc}")
+                self.add_activity("error", f"Native guard start failed: {detail}")
+                self.set_status(f"Guard start failed: {detail}", "error")
+            self._notify_change()
+
+        ok, msg = self._run_async("Starting native guard", task)
+        return ok, {"ok": ok, "message": msg}
+
+    def _action_guard_stop(self) -> Tuple[bool, Dict[str, Any]]:
+        def task() -> None:
+            t0 = time.monotonic()
+            rc, msg_out = stop_guard_daemon(self.paths)
+            dur = time.monotonic() - t0
+            self._record_command("Stop native guard", "sethop guard stop", rc, msg_out, dur)
+            lvl = "ok" if rc == 0 else "error"
+            self.add_activity(lvl, msg_out)
+            self.set_status(msg_out, lvl)
+            self._notify_change()
+
+        ok, msg = self._run_async("Stopping native guard", task)
+        return ok, {"ok": ok, "message": msg}
+
     def close(self) -> None:
         self.notifier.close()
 
@@ -824,6 +925,10 @@ class WebDashboardServer:
                     self.wfile.write(body)
                     return
 
+                if path == "/api/health":
+                    self._send_json(200, {"ok": True, "pid": os.getpid(), "version": __version__})
+                    return
+
                 if not self._authorized(query):
                     self._send_json(401, {"ok": False, "error": "unauthorized"})
                     return
@@ -832,6 +937,12 @@ class WebDashboardServer:
                     self._send_json(200, state.snapshot_payload())
                 elif path == "/api/stats":
                     self._send_json(200, state.stats_data())
+                elif path == "/api/usage":
+                    try:
+                        days = int(query.get("days", ["7"])[0])
+                    except ValueError:
+                        days = 7
+                    self._send_json(200, state.usage_data(days=days))
                 elif path == "/api/logs":
                     tab = query.get("tab", ["activity"])[0]
                     q = query.get("q", [""])[0]
@@ -918,6 +1029,10 @@ class WebDashboardServer:
                 if path == "/api/action/sudo_cancel":
                     self._send_json(200, state.cancel_sudo())
                     return
+                if path == "/api/action/shutdown":
+                    self._send_json(200, {"ok": True, "stopping": True})
+                    threading.Timer(0.15, parent.stop).start()
+                    return
                 if path.startswith("/api/action/"):
                     action_name = path[len("/api/action/") :]
                     ok, res = state.trigger_action(action_name, data)
@@ -971,6 +1086,259 @@ class WebDashboardServer:
                 pass
 
 
+def _write_web_state(paths: Paths, meta: Dict[str, Any]) -> None:
+    atomic_write_text(
+        paths.web_state_file,
+        json.dumps(meta, indent=2, sort_keys=True) + "\n",
+        mode=0o600 if os.name != "nt" else None,
+    )
+
+
+def _read_web_state(paths: Paths) -> Optional[Dict[str, Any]]:
+    if not paths.web_state_file.is_file():
+        return None
+    try:
+        data = json.loads(paths.web_state_file.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _remove_web_state(paths: Paths, expected_pid: Optional[int] = None) -> None:
+    if expected_pid is not None:
+        cur = _read_web_state(paths)
+        if not cur or int(cur.get("pid") or 0) != expected_pid:
+            return
+    try:
+        paths.web_state_file.unlink()
+    except OSError:
+        pass
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        rc, out, _, err = run_cmd(["tasklist", "/FI", f"PID eq {pid}", "/NH"], timeout=5.0)
+        return not err and rc == 0 and str(pid) in out
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def web_daemon_status(paths: Paths) -> Dict[str, Any]:
+    """Inspect whether a detached web dashboard server is currently alive."""
+    meta = _read_web_state(paths)
+    if not meta:
+        return {
+            "running": False,
+            "pid": None,
+            "host": None,
+            "port": None,
+            "url": None,
+            "log_file": str(paths.web_log_file),
+        }
+    pid = int(meta.get("pid") or 0)
+    host = str(meta.get("host") or DEFAULT_WEB_HOST)
+    port = int(meta.get("port") or DEFAULT_WEB_PORT)
+    url = str(meta.get("url") or "")
+    alive = _is_pid_alive(pid)
+    listening = alive and check_proxy_port(host, port, timeout=0.4)
+    if not alive or not listening:
+        _remove_web_state(paths, expected_pid=pid if pid > 0 else None)
+        return {
+            "running": False,
+            "pid": None,
+            "host": None,
+            "port": None,
+            "url": None,
+            "log_file": str(paths.web_log_file),
+        }
+    return {
+        "running": True,
+        "pid": pid,
+        "host": host,
+        "port": port,
+        "url": url,
+        "token": meta.get("token"),
+        "started_at": meta.get("started_at"),
+        "log_file": str(meta.get("log_file") or paths.web_log_file),
+    }
+
+
+def _tail_text(path: Path, max_lines: int = 12) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-max_lines:])
+    except OSError:
+        return ""
+
+
+def start_web_daemon(
+    paths: Paths,
+    *,
+    bind: Optional[str] = None,
+    refresh_interval: Optional[float] = None,
+    open_browser: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+    theme: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Start the web dashboard detached in the background, or reuse if already running."""
+    bind_spec = bind or f"{DEFAULT_WEB_HOST}:{DEFAULT_WEB_PORT}"
+    req_host, req_port = parse_bind_address(bind_spec)
+    existing = web_daemon_status(paths)
+    if existing["running"]:
+        existing_host = existing.get("host")
+        existing_port = existing.get("port")
+        if bind is not None and req_port not in (0, existing_port):
+            existing["warning"] = (
+                f"Web dashboard is already running on {existing_host}:{existing_port} "
+                f"(requested {req_host}:{req_port}); reusing existing instance. "
+                "Stop it first to change bind address."
+            )
+        if open_browser and existing.get("url"):
+            try:
+                webbrowser.open(str(existing["url"]))
+            except Exception:
+                pass
+        existing["reused"] = True
+        return 0, existing
+
+    import sys as _sys
+
+    argv: List[str] = [_sys.executable, "-m", "sethop", "web", "start", "--foreground", "--bind", bind_spec]
+    if config_path is not None:
+        argv.extend(["--config", str(config_path)])
+    if profile:
+        argv.extend(["--profile", profile])
+    if refresh_interval is not None:
+        argv.extend(["--refresh", str(refresh_interval)])
+    if theme:
+        argv.extend(["--theme", theme])
+
+    child_env = dict(os.environ)
+    pkg_root = str(Path(__file__).resolve().parent.parent)
+    existing_pypath = child_env.get("PYTHONPATH", "")
+    pypath_parts = [p for p in existing_pypath.split(os.pathsep) if p] if existing_pypath else []
+    if pkg_root not in pypath_parts:
+        pypath_parts.insert(0, pkg_root)
+    child_env["PYTHONPATH"] = os.pathsep.join(pypath_parts)
+
+    log_path = paths.web_log_file
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_fh = log_path.open("ab")
+    kwargs: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": log_fh,
+        "stderr": log_fh,
+        "env": child_env,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(argv, **kwargs)
+    except OSError as exc:
+        log_fh.close()
+        return 1, {"running": False, "error": str(exc)}
+    finally:
+        try:
+            log_fh.close()
+        except OSError:
+            pass
+
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        st = web_daemon_status(paths)
+        if st["running"] and st.get("url"):
+            if open_browser:
+                try:
+                    webbrowser.open(str(st["url"]))
+                except Exception:
+                    pass
+            st["reused"] = False
+            return 0, st
+        if proc.poll() is not None:
+            tail = _tail_text(log_path)
+            return 1, {
+                "running": False,
+                "error": tail or f"web server exited with code {proc.returncode}",
+                "log_file": str(log_path),
+            }
+        time.sleep(0.1)
+
+    tail = _tail_text(log_path)
+    return 1, {
+        "running": False,
+        "error": tail or "timed out waiting for web server to listen",
+        "log_file": str(log_path),
+    }
+
+
+def stop_web_daemon(paths: Paths) -> Tuple[int, str]:
+    """Stop a running detached web dashboard gracefully, falling back to SIGTERM/taskkill."""
+    meta = _read_web_state(paths)
+    if not meta:
+        return 0, "Web dashboard is not running"
+
+    pid = int(meta.get("pid") or 0)
+    host = str(meta.get("host") or DEFAULT_WEB_HOST)
+    port = int(meta.get("port") or DEFAULT_WEB_PORT)
+    token = str(meta.get("token") or "")
+
+    if not _is_pid_alive(pid):
+        _remove_web_state(paths)
+        return 0, "Web dashboard is not running"
+
+    # Attempt graceful HTTP shutdown first.
+    if token and port > 0:
+        req = urllib.request.Request(
+            f"http://{host}:{port}/api/action/shutdown",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Sethop-Token": token,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=2.0):
+                pass
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and _is_pid_alive(pid):
+        time.sleep(0.1)
+
+    if _is_pid_alive(pid):
+        if os.name == "nt":
+            run_cmd(["taskkill", "/PID", str(pid), "/F"], timeout=10.0)
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline2 = time.monotonic() + 2.0
+        while time.monotonic() < deadline2 and _is_pid_alive(pid):
+            time.sleep(0.1)
+
+    _remove_web_state(paths)
+    return 0, f"Stopped web dashboard (PID {pid})"
+
+
 def serve_web(
     collector: Collector,
     bind: Optional[str] = None,
@@ -978,7 +1346,7 @@ def serve_web(
     open_browser: bool = False,
     on_started: Optional[Callable[[str], None]] = None,
 ) -> int:
-    """Run the local web dashboard until SIGINT/SIGTERM."""
+    """Run the local web dashboard until SIGINT/SIGTERM or /api/action/shutdown."""
     host, port = parse_bind_address(bind or f"{DEFAULT_WEB_HOST}:{DEFAULT_WEB_PORT}")
     state = WebDashboardState(collector, refresh_interval=refresh_interval)
     server = WebDashboardServer(state, host=host, port=port)
@@ -995,9 +1363,23 @@ def serve_web(
     except ValueError:
         pass
 
+    my_pid = os.getpid()
     try:
         server.start(background=True)
+        bound_host, bound_port = server.bound_address
         url = server.launch_url
+        _write_web_state(
+            collector.paths,
+            {
+                "pid": my_pid,
+                "host": bound_host,
+                "port": bound_port,
+                "token": state.token,
+                "url": url,
+                "started_at": datetime.now().isoformat(timespec="seconds"),
+                "log_file": str(collector.paths.web_log_file),
+            },
+        )
         if on_started is not None:
             on_started(url)
         if open_browser:
@@ -1010,6 +1392,7 @@ def serve_web(
     finally:
         server.stop()
         state.close()
+        _remove_web_state(collector.paths, expected_pid=my_pid)
         try:
             signal.signal(signal.SIGINT, prev_int)
             if prev_term is not None and hasattr(signal, "SIGTERM"):
@@ -1026,4 +1409,7 @@ __all__ = [
     "WebDashboardServer",
     "WebDashboardState",
     "serve_web",
+    "start_web_daemon",
+    "stop_web_daemon",
+    "web_daemon_status",
 ]

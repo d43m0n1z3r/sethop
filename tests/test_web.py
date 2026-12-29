@@ -90,10 +90,22 @@ class WebDashboardTests(unittest.TestCase):
                     self.assertEqual(status, 200)
                     snap_payload = json.loads(body.decode("utf-8"))
                     self.assertEqual(snap_payload["snapshot"]["schema_version"], 1)
+                    self.assertIn("guard_daemon", snap_payload)
+                    self.assertFalse(snap_payload["guard_daemon"]["running"])
 
                     status, _, body = req("GET", "/api/stats", headers=auth_hdr)
                     self.assertEqual(status, 200)
                     self.assertIn("quota_hits", json.loads(body.decode("utf-8")))
+
+                    status, _, body = req("GET", "/api/usage?days=7", headers=auth_hdr)
+                    self.assertEqual(status, 200)
+                    usage_payload = json.loads(body.decode("utf-8"))
+                    self.assertIn("opencode", usage_payload)
+                    self.assertIn("routing", usage_payload)
+
+                    status, _, body = req("GET", "/api/health")
+                    self.assertEqual(status, 200)
+                    self.assertTrue(json.loads(body.decode("utf-8"))["ok"])
 
                     status, _, body = req("GET", "/api/logs?tab=activity", headers=auth_hdr)
                     self.assertEqual(status, 200)
@@ -180,8 +192,188 @@ class WebDashboardTests(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), "ok")
 
         release = json.loads((ROOT / "release.json").read_text(encoding="utf-8"))
-        for rel in ("sethop/web/index.html", "sethop/web/style.css", "sethop/web/app.js", "sethop/web_server.py"):
+        for rel in (
+            "sethop/web/index.html",
+            "sethop/web/style.css",
+            "sethop/web/app.js",
+            "sethop/web_server.py",
+            "sethop/router.py",
+            "sethop/usage.py",
+        ):
             self.assertIn(rel, release["files"])
+
+    def test_web_daemon_status_shutdown_and_stale_cleanup(self) -> None:
+        from sethop.web_server import stop_web_daemon, web_daemon_status
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = make_paths(Path(td), platform="linux")
+            # Stale PID should be cleaned up automatically.
+            paths.web_state_file.parent.mkdir(parents=True, exist_ok=True)
+            paths.web_state_file.write_text(
+                json.dumps({"pid": 99999999, "host": "127.0.0.1", "port": 19199, "url": "http://127.0.0.1:19199/?token=x"}),
+                encoding="utf-8",
+            )
+            st = web_daemon_status(paths)
+            self.assertFalse(st["running"])
+            self.assertFalse(paths.web_state_file.exists())
+
+            rc, msg = stop_web_daemon(paths)
+            self.assertEqual(rc, 0)
+            self.assertIn("not running", msg.lower())
+
+            # Shutdown endpoint triggers server stop.
+            cfg = load_config(paths=paths, env={"PATH": ""})
+            with Collector(
+                paths=paths,
+                config=cfg,
+                env={"PATH": ""},
+                runner=lambda argv, timeout=4.0: (1, "", "unavailable", None),
+                connector=lambda addr, timeout: (_ for _ in ()).throw(OSError("closed")),
+                egress_fetcher=lambda proxy_url, via_proxy, timeout: ("", None),
+            ) as collector:
+                state = WebDashboardState(collector, config=cfg, token="shut-tok")
+                server = WebDashboardServer(state, host="127.0.0.1", port=0)
+                server.start(background=True)
+                try:
+                    host, port = server.bound_address
+                    conn = http.client.HTTPConnection(host, port, timeout=5)
+                    conn.request(
+                        "POST",
+                        "/api/action/shutdown",
+                        body=b"{}",
+                        headers={"X-Sethop-Token": "shut-tok"},
+                    )
+                    resp = conn.getresponse()
+                    data = json.loads(resp.read().decode("utf-8"))
+                    conn.close()
+                    self.assertEqual(resp.status, 200)
+                    self.assertTrue(data["stopping"])
+                    deadline = time.monotonic() + 2.0
+                    while not server._stop_event.is_set() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(server._stop_event.is_set())
+                finally:
+                    server.stop()
+                    state.close()
+
+    def test_web_guard_actions_and_snapshot_field(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = make_paths(Path(td), platform="linux")
+            cfg = load_config(paths=paths, env={"PATH": ""})
+            guard_state = {"running": False, "pid": None, "started_at": None}
+
+            def fake_status(_paths):
+                return dict(guard_state)
+
+            def fake_start(_paths, config_path=None, profile=None):
+                guard_state["running"] = True
+                guard_state["pid"] = 42424
+                guard_state["started_at"] = "2026-01-01T00:00:00+00:00"
+                return 0, dict(guard_state)
+
+            def fake_stop(_paths):
+                guard_state["running"] = False
+                guard_state["pid"] = None
+                guard_state["started_at"] = None
+                return 0, "Stopped native guard (PID 42424)"
+
+            with mock.patch("sethop.web_server.guard_daemon_status", side_effect=fake_status), \
+                mock.patch("sethop.web_server.start_guard_daemon", side_effect=fake_start), \
+                mock.patch("sethop.web_server.stop_guard_daemon", side_effect=fake_stop), \
+                Collector(
+                    paths=paths,
+                    config=cfg,
+                    env={"PATH": ""},
+                    runner=lambda argv, timeout=4.0: (1, "", "unavailable", None),
+                    connector=lambda addr, timeout: (_ for _ in ()).throw(OSError("closed")),
+                    egress_fetcher=lambda proxy_url, via_proxy, timeout: ("", None),
+                ) as collector:
+                state = WebDashboardState(collector, config=cfg, token="guard-tok")
+                server = WebDashboardServer(state, host="127.0.0.1", port=0)
+                server.start(background=True)
+                try:
+                    host, port = server.bound_address
+                    auth_hdr = {"X-Sethop-Token": "guard-tok"}
+
+                    def req(method, path):
+                        conn = http.client.HTTPConnection(host, port, timeout=5)
+                        conn.request(method, path, body=b"{}" if method == "POST" else None, headers=auth_hdr)
+                        resp = conn.getresponse()
+                        data = json.loads(resp.read().decode("utf-8"))
+                        conn.close()
+                        return resp.status, data
+
+                    st_code, snap = req("GET", "/api/snapshot")
+                    self.assertEqual(st_code, 200)
+                    self.assertFalse(snap["guard_daemon"]["running"])
+
+                    st_code, res = req("POST", "/api/action/guard_start")
+                    self.assertEqual(st_code, 200)
+                    self.assertTrue(res["ok"])
+                    deadline = time.monotonic() + 3.0
+                    while state.busy_action and time.monotonic() < deadline:
+                        time.sleep(0.02)
+
+                    st_code, snap = req("GET", "/api/snapshot")
+                    self.assertEqual(st_code, 200)
+                    self.assertTrue(snap["guard_daemon"]["running"])
+                    self.assertEqual(snap["guard_daemon"]["pid"], 42424)
+
+                    st_code, res = req("POST", "/api/action/guard_stop")
+                    self.assertEqual(st_code, 200)
+                    self.assertTrue(res["ok"])
+                    deadline = time.monotonic() + 3.0
+                    while state.busy_action and time.monotonic() < deadline:
+                        time.sleep(0.02)
+
+                    st_code, snap = req("GET", "/api/snapshot")
+                    self.assertEqual(st_code, 200)
+                    self.assertFalse(snap["guard_daemon"]["running"])
+                finally:
+                    server.stop()
+                    state.close()
+
+    def test_start_web_daemon_reuses_different_port_with_warning_and_sets_pythonpath(self) -> None:
+        from unittest import mock
+        from sethop.web_server import start_web_daemon
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = make_paths(Path(td), platform="linux")
+            running_meta = {
+                "running": True,
+                "pid": 12345,
+                "host": "127.0.0.1",
+                "port": 9190,
+                "url": "http://127.0.0.1:9190/?token=abc",
+            }
+            with mock.patch("sethop.web_server.web_daemon_status", return_value=dict(running_meta)):
+                rc, st = start_web_daemon(paths, bind="127.0.0.1:9999")
+                self.assertEqual(rc, 0)
+                self.assertTrue(st["reused"])
+                self.assertIn("warning", st)
+                self.assertIn("9190", st["warning"])
+                self.assertIn("9999", st["warning"])
+
+            # Verify child env includes package root in PYTHONPATH when spawning fresh.
+            captured_env = {}
+
+            class DummyProc:
+                returncode = 1
+
+                def poll(self):
+                    return 1
+
+            def fake_popen(argv, **kwargs):
+                captured_env.update(kwargs.get("env") or {})
+                return DummyProc()
+
+            with mock.patch("sethop.web_server.web_daemon_status", return_value={"running": False}), \
+                mock.patch("sethop.web_server.subprocess.Popen", side_effect=fake_popen):
+                rc, _ = start_web_daemon(paths, bind="127.0.0.1:9199")
+                self.assertEqual(rc, 1)
+                self.assertIn(str(ROOT), captured_env.get("PYTHONPATH", ""))
 
 
 if __name__ == "__main__":

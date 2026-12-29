@@ -30,6 +30,7 @@
         <span class="clock" id="header-clock">--:--:--</span>
         <button type="button" class="btn btn-icon" id="btn-pause" title="Pause or resume live refresh">pause</button>
         <button type="button" class="btn btn-icon" id="btn-crt" title="Toggle scanline overlay" aria-pressed="true">crt</button>
+        <button type="button" class="btn btn-icon btn-danger" id="btn-shutdown" data-action="shutdown" data-confirm="Stop the background web dashboard server?" title="Stop web dashboard server">stop</button>
         <label class="theme-select-wrap" aria-label="Theme">
           <select id="theme-select" class="select-input">
             <option value="dark">dark</option>
@@ -124,10 +125,14 @@
         <article class="panel">
           <div class="panel-head">
             <h2>command deck</h2>
-            <span class="panel-meta" id="heal-meta">auto-heal off</span>
+            <div class="deck-meta">
+              <span class="pill" id="guard-pill">guard: off</span>
+              <span class="panel-meta" id="heal-meta">auto-heal off</span>
+            </div>
           </div>
           <div class="action-grid">
             <button type="button" class="btn btn-primary" data-action="hop">hop (verified)</button>
+            <button type="button" class="btn" id="btn-guard-toggle" data-action="guard_start">guard start</button>
             <button type="button" class="btn" data-action="doctor">doctor</button>
             <button type="button" class="btn" data-action="diagnostics">diagnostics</button>
             <button type="button" class="btn" data-confirm="Switch mode between unlimited and account?" data-action="toggle">toggle mode</button>
@@ -200,6 +205,49 @@
             <dt>peak</dt><dd id="an-burnt-peak">0</dd>
             <dt>next reset</dt><dd id="an-reset-iso">—</dd>
           </dl>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>usage tracking</h2>
+            <div class="logs-controls">
+              <select id="usage-days-select" class="select-input" aria-label="Usage window">
+                <option value="7">7d</option>
+                <option value="30">30d</option>
+              </select>
+              <button type="button" class="btn btn-xs" id="btn-refresh-usage">refresh</button>
+            </div>
+          </div>
+          <div class="telemetry-stats telemetry-stats-four">
+            <div class="stat-cell">
+              <span class="stat-label">total tokens</span>
+              <span class="stat-value" id="us-tokens-total">—</span>
+              <span class="stat-sub" id="us-tokens-today">today —</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">sessions / msgs</span>
+              <span class="stat-value" id="us-sessions">—</span>
+              <span class="stat-sub" id="us-messages">— msgs</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">tokens / hop</span>
+              <span class="stat-value" id="us-tok-hop">—</span>
+              <span class="stat-sub" id="us-unique-ips">— unique IPs</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">est. cost</span>
+              <span class="stat-value" id="us-cost">—</span>
+              <span class="stat-sub" id="us-colos">colos —</span>
+            </div>
+          </div>
+          <div class="bar-chart bar-chart-flex" id="usage-chart" role="img" aria-label="Daily token usage"></div>
+          <div class="chart-axis">
+            <span id="us-axis-start">—</span>
+            <span>today</span>
+          </div>
+          <div id="usage-models" class="services-list usage-models-list">
+            <p class="empty-note">no model usage data yet</p>
+          </div>
         </div>
       </section>
 

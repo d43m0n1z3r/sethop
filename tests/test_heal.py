@@ -22,21 +22,39 @@ from tests.support import FakeClock, MockRunner  # noqa: E402
 
 
 class HealTests(unittest.TestCase):
-    def test_disabled_by_default_and_never_acts_in_account_mode(self) -> None:
+    def test_enabled_by_default_and_never_acts_in_account_mode(self) -> None:
         clock = FakeClock(100.0)
-        policy = HealPolicy(HealConfig(), clock=clock)
+        disabled_policy = HealPolicy(HealConfig(enabled=False), clock=clock)
         snap = Snapshot(mode="unlimited", proxy_open=False)
         for _ in range(3):
-            decisions = policy.evaluate(snap)
+            decisions = disabled_policy.evaluate(snap)
         self.assertEqual(len(decisions), 1)
         self.assertTrue(decisions[0].suppressed)
         self.assertEqual(decisions[0].suppression_reason, "disabled")
 
-        enabled_policy = HealPolicy(HealConfig(enabled=True, proxy_down_samples=2), clock=clock)
+        enabled_policy = HealPolicy(HealConfig(proxy_down_samples=2), clock=clock)
+        self.assertTrue(enabled_policy.config.enabled)
         acc_snap = Snapshot(mode="account", proxy_open=False)
         enabled_policy.evaluate(acc_snap)
         d_acc = enabled_policy.evaluate(acc_snap)
         self.assertEqual(d_acc, [])
+
+    def test_masque_drift_triggers_fix_proxy(self) -> None:
+        clock = FakeClock(200.0)
+        policy = HealPolicy(HealConfig(enabled=True, proxy_down_samples=2), clock=clock)
+        drift_snap = Snapshot(
+            mode="unlimited",
+            proxy_open=True,
+            warp_status="connected",
+            warp_mode="warp",
+            warp_protocol="wireguard",
+        )
+        self.assertEqual(policy.evaluate(drift_snap), [])
+        decs = policy.evaluate(drift_snap)
+        self.assertEqual(len(decs), 1)
+        self.assertEqual(decs[0].rule, "masque_drift")
+        self.assertEqual(decs[0].action, "fix_proxy")
+        self.assertFalse(decs[0].suppressed)
 
     def test_cooldown_cap_and_circuit_breaker(self) -> None:
         clock = FakeClock(1000.0)

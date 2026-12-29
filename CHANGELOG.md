@@ -2,6 +2,28 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.8.0] - 2026-12-29
+
+### Added
+- **Unified `sethop` CLI**:
+  - Running bare `sethop` (no subcommand) now launches the interactive TUI dashboard directly; added `sethop dash` (aliases `tui`, `dashboard`), `sethop watch [SEC]`, `sethop metrics [--bind HOST:PORT]`, and `sethop agent`.
+  - `sethop-dash` remains installed and fully functional as a backwards-compatible alias.
+- **Native fast hop & guard (`sethop/router.py`)**:
+  - `BurntPool` with normalized IPv6 `/64` prefix keys, UTC reset expiry, legacy 4-hextet compatibility, and oldest-prefix recycling when all retries return burnt IPs.
+  - `run_native_hop()` enforcing `MASQUE` + proxy mode, pausing `opencode-unlimited-keeper.service` & stopping `warp-taskbar.service` (restoring the keeper in `finally`), `0.5s` readiness polling, HTTPS reachability verification to `https://opencode.ai`, `drafts.sqlite` clearing, and detached auto-resume for stuck OpenCode sessions.
+  - `NativeGuard` daemon (`sethop guard start|stop|status [--foreground] [--json]`) with `1.5s` log polling and concurrent POSIX `fcntl.flock` locking on `HistoryStore.append()`.
+  - CLI subcommand `sethop hop [--no-resume] [--no-verify-opencode] [--json]` and `[router]` config section (`native_hop`, `verify_opencode`, `auto_resume`, `connect_timeout`, `poll_interval`, `cooldown_seconds`, `hunt_gap_seconds`).
+  - Wired native hop into TUI `[h] Hop` and Web **hop (verified)**.
+- **Unified usage tracking (`sethop/usage.py`)**:
+  - Read-only `opencode.db` (`mode=ro`) aggregation (sessions, assistant messages, input/output/reasoning/cache tokens, estimated cost, top models, daily chart) combined with routing metrics (hops, success rate, unique IPs/`/64`s, colos, avg minutes between hops, tunnel connected time) and efficiency metrics (`tokens_per_hop`, `messages_per_hop`, `quota_hits_per_100k_tokens`).
+  - Surfaced via `sethop usage [--days N] [--json]`, TUI `[a] Stats`, Web `GET /api/usage?days=...` + **Usage tracking** card (7d/30d selector, daily token chart, top models), and Prometheus `/metrics` gauges (`sethop_usage_*`).
+- **Daemonized web dashboard lifecycle**:
+  - `sethop web [start|stop|status|url] [--bind] [--open] [--foreground] [--json]` and `sethop-dash --web` / `--web-stop` / `--web-status` / `--foreground` detach in the background by default, reuse an already-running instance without `writer.lock` contention, and allow closing the terminal immediately.
+  - Added `GET /api/health`, `POST /api/action/shutdown`, stale PID cleanup via `web.json`, an in-page **stop** button in the web UI topbar, and a native guard start/stop toggle in the web UI.
+
+### Changed
+- Safe self-healing is now enabled by default (`heal.enabled = true`, strictly gated to `unlimited` mode only) with faster hop defaults (`hop_max_retries = 5`, `hop_backoff_base = 1.0`, `hop_backoff_cap = 10.0`), a new `masque_drift` healing rule, and `warp-taskbar.service` suppression in `HealEngine._run_fix_proxy()`.
+
 ## [1.7.0] - 2026-12-29
 
 ### Added

@@ -39,7 +39,7 @@ def parse_bind_address(spec: Optional[str]) -> Tuple[str, int]:
     return host, port
 
 
-def format_prometheus(snapshot: Snapshot) -> str:
+def format_prometheus(snapshot: Snapshot, usage: Optional[dict] = None) -> str:
     """Render a Snapshot in Prometheus text exposition format 0.0.4."""
     lines: List[str] = [
         "# HELP sethop_up Whether the sethop collector is up.",
@@ -113,8 +113,40 @@ def format_prometheus(snapshot: Snapshot) -> str:
         "# HELP sethop_last_refresh_timestamp_seconds Unix timestamp of the last collector refresh.",
         "# TYPE sethop_last_refresh_timestamp_seconds gauge",
         f"sethop_last_refresh_timestamp_seconds {snapshot.timestamp_epoch:.3f}",
-        "",
     ])
+
+    if isinstance(usage, dict):
+        oc = usage.get("opencode") if isinstance(usage.get("opencode"), dict) else {}
+        win = oc.get("window") if isinstance(oc.get("window"), dict) else {}
+        rt = usage.get("routing") if isinstance(usage.get("routing"), dict) else {}
+        lines.extend([
+            "",
+            "# HELP sethop_usage_tokens_total OpenCode token usage in the tracked window by type.",
+            "# TYPE sethop_usage_tokens_total gauge",
+            f'sethop_usage_tokens_total{{type="input"}} {int(win.get("tokens_input", 0) or 0)}',
+            f'sethop_usage_tokens_total{{type="output"}} {int(win.get("tokens_output", 0) or 0)}',
+            f'sethop_usage_tokens_total{{type="reasoning"}} {int(win.get("tokens_reasoning", 0) or 0)}',
+            f'sethop_usage_tokens_total{{type="cache_read"}} {int(win.get("tokens_cache_read", 0) or 0)}',
+            f'sethop_usage_tokens_total{{type="cache_write"}} {int(win.get("tokens_cache_write", 0) or 0)}',
+            "",
+            "# HELP sethop_usage_sessions_total OpenCode sessions in the tracked window.",
+            "# TYPE sethop_usage_sessions_total gauge",
+            f'sethop_usage_sessions_total {int(win.get("sessions", 0) or 0)}',
+            "",
+            "# HELP sethop_usage_messages_total OpenCode assistant messages in the tracked window.",
+            "# TYPE sethop_usage_messages_total gauge",
+            f'sethop_usage_messages_total {int(win.get("messages", 0) or 0)}',
+            "",
+            "# HELP sethop_usage_cost_usd Estimated OpenCode cost (USD) in the tracked window.",
+            "# TYPE sethop_usage_cost_usd gauge",
+            f'sethop_usage_cost_usd {float(win.get("cost_usd", 0.0) or 0.0):.4f}',
+            "",
+            "# HELP sethop_usage_unique_egress_ips Unique post-hop egress IPs observed in the tracked window.",
+            "# TYPE sethop_usage_unique_egress_ips gauge",
+            f'sethop_usage_unique_egress_ips {int(rt.get("unique_egress_ips", 0) or 0)}',
+        ])
+
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -134,6 +166,13 @@ class MetricsServer:
         self.port = port
         self.refresh_interval = max(1.0, float(refresh_interval))
         self.refresh_on_scrape = refresh_on_scrape
+        self._usage_tracker = None
+        try:
+            from .usage import UsageTracker
+
+            self._usage_tracker = UsageTracker(collector.paths, history_store=collector.history, config=collector.config, ttl_seconds=30.0)
+        except Exception:
+            self._usage_tracker = None
         self._stop_event = threading.Event()
         self._server: Optional[http.server.ThreadingHTTPServer] = None
         self._refresh_thread: Optional[threading.Thread] = None
@@ -152,7 +191,8 @@ class MetricsServer:
                 path = self.path.split("?", 1)[0]
                 if path == "/metrics":
                     snap = parent._get_snapshot()
-                    body = format_prometheus(snap).encode("utf-8")
+                    usage_data = parent._usage_tracker.get(days=7) if parent._usage_tracker is not None else None
+                    body = format_prometheus(snap, usage=usage_data).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))

@@ -4,12 +4,15 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import sethop.history as history_mod  # noqa: E402
 from sethop.history import (  # noqa: E402
     HistoryStore,
     compute_stats,
@@ -142,6 +145,76 @@ class HistoryTests(unittest.TestCase):
             s_data = json.loads(p_stats.stdout)
             self.assertEqual(s_data["hops"]["succeeded"], 1)
             self.assertEqual(s_data["quota_hits"]["total"], 1)
+
+    def test_concurrent_history_appends_under_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "history.jsonl"
+            store = HistoryStore(path=path, enabled=True, max_bytes=10 * 1024 * 1024, max_files=3)
+            threads_n = 8
+            per_thread = 25
+            errors = []
+
+            def worker(tid: int) -> None:
+                try:
+                    for i in range(per_thread):
+                        ok = store.append("hop", {"worker": tid, "seq": i, "ok": True})
+                        if not ok:
+                            errors.append(f"append failed for {tid}:{i}")
+                except Exception as exc:
+                    errors.append(str(exc))
+
+            threads = [threading.Thread(target=worker, args=(t,)) for t in range(threads_n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            self.assertEqual(errors, [])
+            lock_file = path.with_name(f".{path.name}.lock")
+            self.assertTrue(lock_file.exists())
+            events = store.read_events(since=0)
+            self.assertEqual(len(events), threads_n * per_thread)
+            seen = {(ev["data"]["worker"], ev["data"]["seq"]) for ev in events}
+            self.assertEqual(len(seen), threads_n * per_thread)
+
+    def test_windows_msvcrt_locking_on_append(self) -> None:
+        class FakeMsvcrt:
+            LK_LOCK = 1
+            LK_UNLCK = 0
+
+            def __init__(self) -> None:
+                self.calls = []
+                self.fail_lock = False
+
+            def locking(self, fd: int, mode: int, nbytes: int) -> None:
+                if self.fail_lock and mode == self.LK_LOCK:
+                    raise OSError("lock contention")
+                self.calls.append((fd, mode, nbytes))
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "history.jsonl"
+            store = HistoryStore(path=path, enabled=True)
+            fake_msvcrt = FakeMsvcrt()
+
+            with mock.patch.object(history_mod, "_fcntl", None), mock.patch.object(
+                history_mod, "_msvcrt", fake_msvcrt
+            ):
+                ok = store.append("hop", {"ok": True, "platform": "windows"})
+                self.assertTrue(ok)
+                self.assertEqual(len(fake_msvcrt.calls), 2)
+                self.assertEqual(fake_msvcrt.calls[0][1:], (FakeMsvcrt.LK_LOCK, 1))
+                self.assertEqual(fake_msvcrt.calls[1][1:], (FakeMsvcrt.LK_UNLCK, 1))
+
+                # Lock failure must return False and must not attempt unlock.
+                fake_msvcrt.calls.clear()
+                fake_msvcrt.fail_lock = True
+                ok_fail = store.append("hop", {"ok": False})
+                self.assertFalse(ok_fail)
+                self.assertEqual(fake_msvcrt.calls, [])
+
+            events = store.read_events(since=0)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["data"]["platform"], "windows")
 
 
 if __name__ == "__main__":
