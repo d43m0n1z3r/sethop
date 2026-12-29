@@ -40,6 +40,8 @@ from .util import (
 
 # Files from the release manifest that we install, mapped to a kind.
 PACKAGE_PREFIX = "sethop/"
+WEB_PREFIX = "sethop/web/"
+WEB_SUFFIXES = (".html", ".css", ".js")
 DASHBOARD_KEY = "dashboard/dashboard.py"
 WRAPPER_KEYS_POSIX = {
     "installers/toggle.sh": ("toggle.sh", "toggle"),
@@ -51,6 +53,7 @@ WRAPPER_KEYS_WINDOWS = {
 }
 MANAGED_KINDS = {
     "package",
+    "web",
     "dashboard",
     "release",
     "launcher",
@@ -154,6 +157,8 @@ def install_files(
         src = source_dir / rel
         if rel.startswith(PACKAGE_PREFIX) and rel.endswith(".py"):
             planned.append((rel, paths.share_dir / rel, 0o644, "package"))
+        elif rel.startswith(WEB_PREFIX) and rel.endswith(WEB_SUFFIXES):
+            planned.append((rel, paths.share_dir / rel, 0o644, "web"))
     if not skip_dashboard and DASHBOARD_KEY in files_map:
         planned.append((DASHBOARD_KEY, paths.dashboard_py, 0o755, "dashboard"))
     wrappers = WRAPPER_KEYS_WINDOWS if paths.platform == "windows" else WRAPPER_KEYS_POSIX
@@ -454,7 +459,7 @@ def update(
         kept_entries: List[Dict[str, str]] = []
         for entry in entries:
             entry_path = Path(entry["path"])
-            if entry.get("kind") == "package" and paths.package_dir in entry_path.parents:
+            if entry.get("kind") in ("package", "web") and paths.package_dir in entry_path.parents:
                 try:
                     rel = entry_path.relative_to(paths.share_dir).as_posix()
                 except ValueError:
@@ -526,6 +531,8 @@ def _update_targets(
     for rel in sorted(files):
         if rel.startswith(PACKAGE_PREFIX) and rel.endswith(".py"):
             targets.append((rel, paths.share_dir / rel, 0o644, "package"))
+        elif rel.startswith(WEB_PREFIX) and rel.endswith(WEB_SUFFIXES):
+            targets.append((rel, paths.share_dir / rel, 0o644, "web"))
         elif rel == DASHBOARD_KEY:
             if paths.dashboard_py.exists():
                 targets.append((rel, paths.dashboard_py, 0o755, "dashboard"))

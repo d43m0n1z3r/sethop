@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sethop"
-version = "1.6.6"
+version = "1.7.0"
 description = "Cross-platform installer, mode switcher, collector, and terminal dashboard for openhop"
 readme = "README.md"
 license = { file = "docs/LICENSE" }
@@ -34,3 +34,6 @@ Repository = "https://github.com/d43m0n1z3r/sethop"
 
 [tool.setuptools.packages.find]
 include = ["sethop*"]
+
+[tool.setuptools.package-data]
+sethop = ["web/*.html", "web/*.css", "web/*.js"]

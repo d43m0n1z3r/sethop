@@ -1,0 +1,423 @@
+(() => {
+  "use strict";
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  let activeView = "overview";
+  let activeLogTab = "activity";
+  let followTail = true;
+  let lastPayload = null;
+  let confirmCallback = null;
+  let sse = null;
+
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const fmtDuration = (sec) => {
+    if (sec == null || Number.isNaN(Number(sec))) return "—";
+    let t = Math.max(0, Math.floor(Number(sec)));
+    const d = Math.floor(t / 86400);
+    t %= 86400;
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s = t % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return d > 0 ? `${d}d ${pad(h)}h ${pad(m)}m` : `${pad(h)}:${pad(m)}:${pad(s)}`;
+  };
+
+  const pillClass = (st) => {
+    if (st === "connected" || st === "active" || st === "unlimited" || st === "ok") return "pill pill-ok";
+    if (st === "connecting" || st === "activating" || st === "disconnected" || st === "account" || st === "warn" || st === "tos_required") return "pill pill-warn";
+    if (st === "failed" || st === "error" || st === "daemon_down" || st === "fail") return "pill pill-err";
+    return "pill";
+  };
+
+  const levelClass = (lvl) => {
+    if (lvl === "ok") return "ok-text";
+    if (lvl === "warn") return "warn-text";
+    if (lvl === "error" || lvl === "fail") return "err-text";
+    return "muted";
+  };
+
+  const copyText = async (text) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+  };
+
+  const setView = (name) => {
+    activeView = name;
+    $$(".tab-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.view === name));
+    $$(".view").forEach((v) => {
+      const show = v.dataset.view === name;
+      v.classList.toggle("is-active", show);
+      v.hidden = !show;
+    });
+    if (name === "analytics") loadStats();
+    if (name === "logs") loadLogs();
+  };
+
+  const applyTheme = (name) => {
+    document.documentElement.setAttribute("data-theme", name || "dark");
+    const sel = $("#theme-select");
+    if (sel && sel.value !== name) sel.value = name || "dark";
+  };
+
+  const renderSnapshot = (payload) => {
+    lastPayload = payload;
+    const snap = payload.snapshot || {};
+    const warp = snap.warp || {};
+    const proxy = snap.proxy || {};
+    const tel = snap.telemetry || {};
+    const col = snap.collector || {};
+
+    $("#foot-version").textContent = `v${payload.sethop_version || "—"}`;
+    $("#platform-chip").textContent = snap.platform || "—";
+    $("#header-clock").textContent = new Date().toLocaleTimeString();
+
+    const modePill = $("#mode-pill");
+    modePill.textContent = snap.mode || "unknown";
+    modePill.className = pillClass(snap.mode);
+
+    $("#ro-pill").hidden = !col.read_only;
+
+    const syncEl = $("#sync-state");
+    if (payload.paused) {
+      syncEl.textContent = "paused";
+      syncEl.className = "sync-state is-paused";
+      $("#btn-pause").textContent = "resume";
+    } else {
+      syncEl.textContent = "live";
+      syncEl.className = "sync-state is-live";
+      $("#btn-pause").textContent = "pause";
+    }
+
+    if (payload.theme) applyTheme(payload.theme);
+
+    const banner = $("#status-banner");
+    banner.className = `status-banner level-${payload.status_level || "info"}`;
+    $("#status-text").textContent = payload.status_message || (payload.paused ? "auto-refresh paused" : "collector active");
+    const busyEl = $("#busy-tag");
+    busyEl.hidden = !payload.busy_action;
+    busyEl.textContent = payload.busy_action ? `${payload.busy_action}...` : "";
+
+    // WARP panel
+    $("#refresh-ms").textContent = col.refresh_duration_ms != null ? `${col.refresh_duration_ms}ms` : "—";
+    $("#warp-status").innerHTML = `<span class="${pillClass(warp.status)}">${esc(warp.status || "unknown")}</span>`;
+    $("#warp-detail").textContent = warp.egress_meta || warp.detail || "—";
+    $("#egress-ip").textContent = warp.egress_ip || "—";
+    $("#egress-latency").textContent = warp.egress_latency_ms != null ? `${warp.egress_latency_ms}ms` : "";
+    $("#btn-copy-ip").hidden = !warp.egress_ip;
+    $("#warp-uptime").textContent = fmtDuration(warp.uptime_seconds);
+    const pOpen = proxy.open;
+    const pPort = proxy.port || 40000;
+    $("#proxy-state").innerHTML = pOpen === true
+      ? `<span class="ok-text">:${esc(pPort)} listening</span>`
+      : pOpen === false
+        ? `<span class="err-text">:${esc(pPort)} closed</span>`
+        : "—";
+
+    // Services panel
+    const svcs = snap.services || [];
+    const upN = svcs.filter((s) => s.state === "active").length;
+    $("#svc-summary").textContent = svcs.length ? `${upN}/${svcs.length} up` : "—";
+    $("#services-list").innerHTML = svcs.length
+      ? svcs.map((s) => `
+          <div class="svc-row">
+            <span class="svc-name">${esc(s.label)}</span>
+            <span class="${pillClass(s.state)}">${esc(s.state)}</span>
+            <span class="muted truncate">${esc(s.note || "")}</span>
+          </div>
+        `).join("")
+      : '<p class="empty-note">no service status available</p>';
+    $("#svc-mode").innerHTML = `<span class="${pillClass(snap.mode)}">${esc(snap.mode || "unknown")}</span>`;
+    $("#svc-mode-detail").textContent = snap.mode_detail || "";
+
+    // Telemetry
+    const rots = Math.max(Number(tel.rotation_count || 0), Number(tel.guard_hops || 0));
+    $("#stat-rotations").textContent = String(rots);
+    $("#stat-burnt").textContent = `${tel.guard_burnt_count || 0} burnt`;
+    $("#stat-quota").textContent = String(tel.quota_hit_count || 0);
+    $("#stat-reset").textContent = tel.reset_countdown && tel.reset_countdown.formatted
+      ? `reset ${tel.reset_countdown.formatted}`
+      : "reset —";
+    $("#stat-last-hop").textContent = tel.last_hop_ts || "—";
+    $("#stat-hop-dur").textContent = tel.last_hop_duration_s != null ? `${Number(tel.last_hop_duration_s).toFixed(1)}s` : "—";
+    $("#tel-log").textContent = tel.opencode_log_file || "no opencode log found";
+    $("#tel-last-quota").textContent = tel.last_quota_hit
+      ? `${tel.last_quota_ts ? tel.last_quota_ts + "  " : ""}${tel.last_quota_hit}`
+      : "no quota hits detected";
+
+    $("#heal-meta").textContent = payload.heal_enabled ? "auto-heal on" : "auto-heal off";
+
+    // Activity feed
+    const act = payload.activity || [];
+    $("#activity-feed").innerHTML = act.length
+      ? act.slice(0, 12).map((e) => `
+          <div class="feed-row">
+            <span class="muted">${esc(e.timestamp)}</span>
+            <span class="${levelClass(e.level)}">${esc(e.level)}</span>
+            <span>${esc(e.message)}</span>
+          </div>
+        `).join("")
+      : '<p class="empty-note">no events yet</p>';
+
+    // Diagnostics
+    renderDiagnostics(payload.diagnostics);
+
+    // Output
+    if (payload.last_command) {
+      const c = payload.last_command;
+      $("#out-title").textContent = c.title || "command output";
+      $("#out-meta").textContent = `${c.timestamp || ""} · ${Number(c.duration_s || 0).toFixed(1)}s · exit ${c.returncode ?? "?"}`;
+      $("#out-cmd").textContent = `$ ${c.command || ""}`;
+      $("#out-body").textContent = c.output || "(no output)";
+    }
+
+    // Sudo modal
+    const sp = payload.sudo_prompt;
+    const sudoModal = $("#sudo-modal");
+    if (sp) {
+      sudoModal.hidden = false;
+      $("#sudo-title").textContent = sp.title || "sudo password required";
+      $("#sudo-reason").textContent = sp.reason || "administrator privileges required";
+      $("#sudo-attempts").textContent = `${sp.attempts_left ?? 3} left`;
+      const errEl = $("#sudo-error");
+      errEl.hidden = !sp.error;
+      errEl.textContent = sp.error || "";
+      $("#sudo-input").focus();
+    } else {
+      sudoModal.hidden = true;
+      $("#sudo-input").value = "";
+    }
+
+    if (activeView === "logs") loadLogs();
+  };
+
+  const renderDiagnostics = (diag) => {
+    const overallEl = $("#diag-overall");
+    const listEl = $("#diag-list");
+    if (!diag) {
+      overallEl.textContent = "idle";
+      overallEl.className = "pill";
+      return;
+    }
+    overallEl.textContent = diag.overall || "unknown";
+    overallEl.className = pillClass(diag.overall);
+    const checks = diag.checks || [];
+    listEl.innerHTML = checks.map((c) => {
+      const applyCmd = c.data && c.data.apply_command;
+      return `
+        <div class="diag-row status-${esc(c.status)}">
+          <div class="diag-top">
+            <span class="diag-name">${esc(c.name)}</span>
+            <span class="${pillClass(c.status)}">${esc(c.status)}</span>
+            ${c.latency_ms != null ? `<span class="panel-meta">${esc(c.latency_ms)}ms</span>` : ""}
+          </div>
+          <div>${esc(c.detail || "")}</div>
+          ${c.hint ? `<div class="muted small-note">hint: ${esc(c.hint)}</div>` : ""}
+          ${applyCmd ? `
+            <div class="diag-cmd">
+              <span>${esc(applyCmd)}</span>
+              <button type="button" class="btn btn-xs" data-copy-cmd="${esc(applyCmd)}">copy</button>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }).join("");
+    listEl.querySelectorAll("[data-copy-cmd]").forEach((btn) => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyCmd));
+    });
+  };
+
+  const loadStats = async () => {
+    try {
+      const res = await fetch("/api/stats", { cache: "no-store" });
+      if (!res.ok) return;
+      const st = await res.json();
+      const hops = st.hops || {};
+      const qh = st.quota_hits || {};
+      const bb = st.burnt_blocks || {};
+      const rc = st.reset_countdown || {};
+      $("#an-hop-rate").textContent = hops.success_rate_pct != null ? `${hops.success_rate_pct}%` : "—";
+      $("#an-hop-counts").textContent = `${hops.succeeded || 0} ok / ${hops.failed || 0} fail`;
+      $("#an-hop-med").textContent = hops.duration_median_s != null ? `${hops.duration_median_s}s` : "—";
+      $("#an-hop-p95").textContent = hops.duration_p95_s != null ? `p95 ${hops.duration_p95_s}s` : "p95 —";
+      $("#an-quota-24h").textContent = String(qh.last_24h || 0);
+      $("#an-quota-trend").textContent = qh.trend || "steady";
+      $("#an-reset-countdown").textContent = rc.formatted ? `next reset ${rc.formatted}` : "next reset —";
+      $("#an-reset-iso").textContent = rc.next_reset_utc || "—";
+      $("#an-burnt-cur").textContent = String(bb.current || 0);
+      $("#an-burnt-peak").textContent = String(bb.peak || 0);
+      const d = Number(bb.delta_24h || 0);
+      $("#an-burnt-delta").textContent = `delta ${d >= 0 ? "+" + d : d}`;
+
+      const buckets = qh.per_hour_24h || [];
+      const maxVal = Math.max(1, ...buckets);
+      $("#quota-chart").innerHTML = buckets.map((val, i) => {
+        const pct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 2;
+        return `<div class="bar-col" title="-${23 - i}h: ${val} hits"><span class="bar-fill ${val === 0 ? "is-zero" : ""}" style="height:${pct}%"></span></div>`;
+      }).join("");
+    } catch { /* ignore transient error */ }
+  };
+
+  const loadLogs = async () => {
+    const q = encodeURIComponent($("#log-search").value || "");
+    try {
+      const res = await fetch(`/api/logs?tab=${activeLogTab}&q=${q}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      $("#log-match-count").textContent = `${data.match_count || 0} lines`;
+      const viewer = $("#log-viewer");
+      if (activeLogTab === "opencode") {
+        viewer.textContent = (data.lines || []).join("\n") || "(no matching log lines)";
+      } else {
+        viewer.textContent = (data.entries || [])
+          .map((e) => `${e.timestamp}  ${e.level.padEnd(5)}  ${e.message}`)
+          .join("\n") || "(no activity events)";
+      }
+      if (followTail) viewer.scrollTop = viewer.scrollHeight;
+    } catch { /* ignore */ }
+  };
+
+  const postAction = async (name, body = {}) => {
+    try {
+      const res = await fetch(`/api/action/${encodeURIComponent(name)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data.error) {
+        $("#status-text").textContent = data.error;
+        $("#status-banner").className = "status-banner level-error";
+      }
+      if (name === "diagnostics") setView("diagnostics");
+      return data;
+    } catch (err) {
+      $("#status-text").textContent = `request failed: ${err}`;
+      return { ok: false };
+    }
+  };
+
+  const openConfirm = (text, fn) => {
+    confirmCallback = fn;
+    $("#confirm-text").textContent = text;
+    $("#confirm-modal").hidden = false;
+    $("#confirm-ok").focus();
+  };
+
+  const closeConfirm = () => {
+    confirmCallback = null;
+    $("#confirm-modal").hidden = true;
+  };
+
+  const connectStream = () => {
+    if (sse) sse.close();
+    sse = new EventSource("/api/stream");
+    sse.addEventListener("snapshot", (ev) => {
+      try {
+        renderSnapshot(JSON.parse(ev.data));
+      } catch { /* ignore bad frame */ }
+    });
+    sse.onerror = () => {
+      $("#sync-state").textContent = "reconnecting";
+      $("#sync-state").className = "sync-state is-paused";
+    };
+  };
+
+  // Wire events
+  $$(".tab-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  $$("[data-goto]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.goto)));
+  $$("[data-action]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const act = b.dataset.action;
+      if (b.dataset.confirm) {
+        openConfirm(b.dataset.confirm, () => postAction(act));
+      } else {
+        postAction(act);
+      }
+    });
+  });
+
+  $("#btn-pause").addEventListener("click", () => postAction("pause"));
+  $("#btn-crt").addEventListener("click", (ev) => {
+    const off = document.body.classList.toggle("no-crt");
+    ev.currentTarget.setAttribute("aria-pressed", String(!off));
+  });
+  $("#theme-select").addEventListener("change", (ev) => {
+    const t = ev.target.value;
+    applyTheme(t);
+    postAction("theme", { theme: t });
+  });
+  $("#btn-copy-ip").addEventListener("click", () => {
+    const ip = $("#egress-ip").textContent;
+    if (ip && ip !== "—") copyText(ip);
+  });
+  $("#btn-copy-logs").addEventListener("click", () => copyText($("#log-viewer").textContent));
+  $("#btn-copy-output").addEventListener("click", () => copyText($("#out-body").textContent));
+  $("#btn-refresh-stats").addEventListener("click", loadStats);
+  $("#btn-follow").addEventListener("click", (ev) => {
+    followTail = !followTail;
+    ev.currentTarget.textContent = `follow: ${followTail ? "on" : "off"}`;
+    ev.currentTarget.setAttribute("aria-pressed", String(followTail));
+  });
+  $("#log-search").addEventListener("input", loadLogs);
+  $$("[data-log-tab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      activeLogTab = b.dataset.logTab;
+      $$("[data-log-tab]").forEach((x) => x.classList.toggle("is-active", x === b));
+      loadLogs();
+    });
+  });
+  $("#report-redact-select").addEventListener("change", (ev) => {
+    const href = `/api/report/download?redact_ips=${encodeURIComponent(ev.target.value)}`;
+    $("#btn-diag-report").href = href;
+    $("#btn-download-report").href = href;
+  });
+
+  $("#confirm-cancel").addEventListener("click", closeConfirm);
+  $("#confirm-ok").addEventListener("click", () => {
+    const fn = confirmCallback;
+    closeConfirm();
+    if (fn) fn();
+  });
+
+  $("#sudo-cancel").addEventListener("click", () => postAction("sudo_cancel"));
+  $("#sudo-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const input = $("#sudo-input");
+    const pw = input.value;
+    input.value = "";
+    await postAction("sudo_auth", { password: pw });
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      if (!$("#confirm-modal").hidden) closeConfirm();
+      else if (!$("#sudo-modal").hidden) postAction("sudo_cancel");
+    }
+  });
+
+  // Initial fetch + live SSE stream
+  fetch("/api/snapshot", { cache: "no-store" })
+    .then((r) => r.ok ? r.json() : null)
+    .then((data) => { if (data) renderSnapshot(data); })
+    .catch(() => {})
+    .finally(connectStream);
+})();

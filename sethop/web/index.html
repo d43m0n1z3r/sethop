@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sethop — pixel-cyber control panel</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="scanlines" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <svg class="brand-mark" width="24" height="24" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="1" y="1" width="10" height="2" fill="currentColor"/>
+          <rect x="1" y="3" width="2" height="4" fill="currentColor"/>
+          <rect x="3" y="5" width="6" height="2" fill="currentColor"/>
+          <rect x="9" y="7" width="2" height="2" fill="currentColor"/>
+          <rect x="1" y="9" width="10" height="2" fill="currentColor"/>
+        </svg>
+        <span class="brand-name">sethop</span>
+        <span class="pill" id="mode-pill">unknown</span>
+        <span class="meta-chip" id="platform-chip">—</span>
+        <span class="pill pill-warn" id="ro-pill" hidden>read-only</span>
+      </div>
+
+      <div class="topbar-right">
+        <span class="sync-state" id="sync-state">connecting</span>
+        <span class="clock" id="header-clock">--:--:--</span>
+        <button type="button" class="btn btn-icon" id="btn-pause" title="Pause or resume live refresh">pause</button>
+        <button type="button" class="btn btn-icon" id="btn-crt" title="Toggle scanline overlay" aria-pressed="true">crt</button>
+        <label class="theme-select-wrap" aria-label="Theme">
+          <select id="theme-select" class="select-input">
+            <option value="dark">dark</option>
+            <option value="light">light</option>
+            <option value="high-contrast">contrast</option>
+            <option value="mono">mono</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <nav class="tab-bar" aria-label="Dashboard views">
+      <button type="button" class="tab-btn is-active" data-view="overview">overview</button>
+      <button type="button" class="tab-btn" data-view="analytics">analytics</button>
+      <button type="button" class="tab-btn" data-view="logs">logs</button>
+      <button type="button" class="tab-btn" data-view="diagnostics">diagnostics</button>
+      <button type="button" class="tab-btn" data-view="output">output</button>
+    </nav>
+
+    <div class="status-banner" id="status-banner" role="status" aria-live="polite">
+      <span id="status-text">waiting for collector snapshot</span>
+      <span id="busy-tag" class="busy-tag" hidden></span>
+    </div>
+
+    <main class="views-root">
+      <!-- OVERVIEW -->
+      <section class="view is-active" data-view="overview">
+        <div class="grid-two">
+          <article class="panel" id="panel-warp">
+            <div class="panel-head">
+              <h2>warp link</h2>
+              <span class="panel-meta" id="refresh-ms">—</span>
+            </div>
+            <dl class="kv-grid">
+              <dt>status</dt><dd id="warp-status">—</dd>
+              <dt>detail</dt><dd id="warp-detail" class="muted">—</dd>
+              <dt>egress</dt>
+              <dd class="egress-cell">
+                <span id="egress-ip" class="egress-ip">—</span>
+                <span id="egress-latency" class="muted"></span>
+                <button type="button" class="btn btn-xs" id="btn-copy-ip" hidden>copy</button>
+              </dd>
+              <dt>uptime</dt><dd id="warp-uptime">—</dd>
+              <dt>proxy</dt><dd id="proxy-state">—</dd>
+            </dl>
+          </article>
+
+          <article class="panel" id="panel-services">
+            <div class="panel-head">
+              <h2>services</h2>
+              <span class="panel-meta" id="svc-summary">—</span>
+            </div>
+            <div id="services-list" class="services-list">
+              <p class="empty-note">no service status yet</p>
+            </div>
+            <div class="services-footer">
+              <span class="kv-label">mode</span>
+              <span id="svc-mode">—</span>
+              <span id="svc-mode-detail" class="muted"></span>
+            </div>
+          </article>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>telemetry</h2>
+            <button type="button" class="btn btn-xs" data-goto="analytics">analytics</button>
+          </div>
+          <div class="telemetry-stats">
+            <div class="stat-cell">
+              <span class="stat-label">rotations</span>
+              <span class="stat-value" id="stat-rotations">0</span>
+              <span class="stat-sub" id="stat-burnt">0 burnt</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">quota hits</span>
+              <span class="stat-value warn-text" id="stat-quota">0</span>
+              <span class="stat-sub" id="stat-reset">reset —</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">last hop</span>
+              <span class="stat-value" id="stat-last-hop">—</span>
+              <span class="stat-sub" id="stat-hop-dur">—</span>
+            </div>
+          </div>
+          <dl class="kv-grid kv-compact">
+            <dt>log file</dt><dd id="tel-log" class="muted truncate">—</dd>
+            <dt>last quota</dt><dd id="tel-last-quota" class="warn-text truncate">no quota hits detected</dd>
+          </dl>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>command deck</h2>
+            <span class="panel-meta" id="heal-meta">auto-heal off</span>
+          </div>
+          <div class="action-grid">
+            <button type="button" class="btn btn-primary" data-action="hop">hop (verified)</button>
+            <button type="button" class="btn" data-action="doctor">doctor</button>
+            <button type="button" class="btn" data-action="diagnostics">diagnostics</button>
+            <button type="button" class="btn" data-confirm="Switch mode between unlimited and account?" data-action="toggle">toggle mode</button>
+            <button type="button" class="btn" data-action="connect">connect</button>
+            <button type="button" class="btn" data-action="disconnect">disconnect</button>
+            <button type="button" class="btn" data-action="fix_proxy">fix proxy</button>
+            <button type="button" class="btn" data-action="start_services">start svc</button>
+            <button type="button" class="btn btn-danger" data-confirm="Stop openhop background services?" data-action="stop_services">stop svc</button>
+            <button type="button" class="btn" data-action="refresh">refresh</button>
+            <a class="btn" id="btn-download-report" href="/api/report/download?redact_ips=partial">export report</a>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>activity</h2>
+            <button type="button" class="btn btn-xs" data-goto="logs">all logs</button>
+          </div>
+          <div id="activity-feed" class="feed-list">
+            <p class="empty-note">no events yet</p>
+          </div>
+        </article>
+      </section>
+
+      <!-- ANALYTICS -->
+      <section class="view" data-view="analytics" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>hops &amp; quota analytics</h2>
+            <button type="button" class="btn btn-xs" id="btn-refresh-stats">refresh</button>
+          </div>
+          <div class="telemetry-stats">
+            <div class="stat-cell">
+              <span class="stat-label">hop success</span>
+              <span class="stat-value" id="an-hop-rate">—</span>
+              <span class="stat-sub" id="an-hop-counts">0 ok / 0 fail</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">hop duration</span>
+              <span class="stat-value" id="an-hop-med">—</span>
+              <span class="stat-sub" id="an-hop-p95">p95 —</span>
+            </div>
+            <div class="stat-cell">
+              <span class="stat-label">quota 24h</span>
+              <span class="stat-value warn-text" id="an-quota-24h">0</span>
+              <span class="stat-sub" id="an-quota-trend">steady</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>quota hits (last 24 hours)</h2>
+            <span class="panel-meta" id="an-reset-countdown">next reset —</span>
+          </div>
+          <div class="bar-chart" id="quota-chart" role="img" aria-label="Hourly quota hits over the last 24 hours"></div>
+          <div class="chart-axis">
+            <span>24h ago</span>
+            <span>now</span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>burnt blocks</h2>
+            <span class="panel-meta" id="an-burnt-delta">delta 0</span>
+          </div>
+          <dl class="kv-grid">
+            <dt>current</dt><dd id="an-burnt-cur">0</dd>
+            <dt>peak</dt><dd id="an-burnt-peak">0</dd>
+            <dt>next reset</dt><dd id="an-reset-iso">—</dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- LOGS -->
+      <section class="view" data-view="logs" hidden>
+        <div class="panel">
+          <div class="panel-head logs-head">
+            <div class="subtab-group">
+              <button type="button" class="btn btn-xs is-active" data-log-tab="activity">activity</button>
+              <button type="button" class="btn btn-xs" data-log-tab="opencode">opencode log</button>
+            </div>
+            <div class="logs-controls">
+              <input type="search" id="log-search" class="text-input" placeholder="filter logs...">
+              <span class="panel-meta" id="log-match-count">0 lines</span>
+              <button type="button" class="btn btn-xs" id="btn-follow" aria-pressed="true">follow: on</button>
+              <button type="button" class="btn btn-xs" id="btn-copy-logs">copy</button>
+            </div>
+          </div>
+          <pre class="log-viewer" id="log-viewer">loading logs...</pre>
+        </div>
+      </section>
+
+      <!-- DIAGNOSTICS -->
+      <section class="view" data-view="diagnostics" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>deep diagnostics</h2>
+            <div class="logs-controls">
+              <span class="pill" id="diag-overall">idle</span>
+              <button type="button" class="btn btn-primary btn-xs" data-action="diagnostics">run checks</button>
+              <select id="report-redact-select" class="select-input" aria-label="IP redaction mode">
+                <option value="partial">mask IPs (partial)</option>
+                <option value="full">redact IPs (full)</option>
+                <option value="none">keep IPs (none)</option>
+              </select>
+              <a class="btn btn-xs" id="btn-diag-report" href="/api/report/download?redact_ips=partial">export zip</a>
+            </div>
+          </div>
+          <div id="diag-list" class="diag-list">
+            <p class="empty-note">press "run checks" to inspect firewall, DNS/IPv6 leak, TLS, and WARP endpoints (read-only).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- LAST COMMAND OUTPUT -->
+      <section class="view" data-view="output" hidden>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="out-title">command output</h2>
+            <div class="logs-controls">
+              <span class="panel-meta" id="out-meta">—</span>
+              <button type="button" class="btn btn-xs" id="btn-copy-output">copy</button>
+            </div>
+          </div>
+          <p class="cmd-line" id="out-cmd">$ —</p>
+          <pre class="log-viewer" id="out-body">no command has been run yet.</pre>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footbar">
+      <span>sethop web <span id="foot-version">—</span></span>
+      <span>loopback only · redacted exports · never auto-applies endpoints</span>
+    </footer>
+  </div>
+
+  <!-- CONFIRM MODAL -->
+  <div class="modal-backdrop" id="confirm-modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="panel-head">
+        <h2 id="confirm-title">confirm action</h2>
+      </div>
+      <p id="confirm-text" class="modal-text">Are you sure?</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="confirm-cancel">cancel</button>
+        <button type="button" class="btn btn-primary" id="confirm-ok">confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUDO PASSWORD MODAL -->
+  <div class="modal-backdrop" id="sudo-modal" hidden>
+    <form class="modal-box" id="sudo-form" role="dialog" aria-modal="true" aria-labelledby="sudo-title" autocomplete="off">
+      <div class="panel-head">
+        <h2 id="sudo-title">sudo password required</h2>
+        <span class="panel-meta" id="sudo-attempts">3 left</span>
+      </div>
+      <p id="sudo-reason" class="modal-text muted">—</p>
+      <input type="password" id="sudo-input" class="text-input modal-input" placeholder="enter password" autocomplete="off" required>
+      <p id="sudo-error" class="err-text" hidden></p>
+      <p class="muted small-note">Input is sent once over localhost to sudo and never stored.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="sudo-cancel">cancel</button>
+        <button type="submit" class="btn btn-primary">authenticate</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

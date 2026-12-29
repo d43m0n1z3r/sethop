@@ -1596,6 +1596,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="Print a schema-versioned JSON snapshot (no blessed)")
     parser.add_argument("--watch", nargs="?", const=-1.0, default=None, type=float, metavar="SEC", help="Stream JSONL snapshots on stdout")
     parser.add_argument("--metrics", nargs="?", const="127.0.0.1:9100", default=None, metavar="HOST:PORT", help="Serve Prometheus /metrics and /healthz")
+    parser.add_argument("--web", nargs="?", const="127.0.0.1:9190", default=None, metavar="HOST:PORT", help="Serve pixel-cyber local web dashboard (default: 127.0.0.1:9190)")
+    parser.add_argument("--open", action="store_true", dest="open_browser", help="Open the local web dashboard URL in your default browser")
     parser.add_argument("--agent", action="store_true", help="Run explicit local collector agent over Unix socket / token TCP")
     parser.add_argument("--attach", action="store_true", help="Attach TUI to a running local --agent (falls back if absent)")
     parser.add_argument("--refresh", type=float, default=None, metavar="SEC", help="Auto-refresh interval (1-30s)")
@@ -1645,8 +1647,8 @@ def _run_watch(collector: Collector, interval: float) -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
 
-    # Headless & agent modes never import blessed.
-    if args.json or args.watch is not None or args.metrics is not None or args.agent:
+    # Headless, web & agent modes never import blessed.
+    if args.json or args.watch is not None or args.metrics is not None or args.web is not None or args.agent:
         paths = Paths.resolve(config_path=args.config)
         cli_overrides: Dict[str, Any] = {}
         if args.refresh is not None:
@@ -1673,6 +1675,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return _run_watch(collector, interval)
             if args.agent:
                 return run_agent(collector, paths, refresh_interval=interval)
+            if args.web is not None:
+                from ..web_server import serve_web
+
+                def _announce_web(url: str) -> None:
+                    print(f"sethop pixel-cyber web dashboard: {url}", file=sys.stderr)
+
+                return serve_web(
+                    collector,
+                    bind=args.web,
+                    refresh_interval=interval,
+                    open_browser=args.open_browser,
+                    on_started=_announce_web,
+                )
             from ..metrics import serve_metrics
 
             def _announce(host: str, port: int) -> None:

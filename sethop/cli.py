@@ -962,6 +962,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--config", type=Path, default=None)
     p_rep.add_argument("--profile", default=None)
     p_rep.add_argument("--json", action="store_true")
+
+    p_web = sub.add_parser("web", help="launch the local pixel-cyber web dashboard")
+    p_web.add_argument("--bind", default="127.0.0.1:9190", metavar="HOST:PORT", help="bind address (default: 127.0.0.1:9190)")
+    p_web.add_argument("--open", action="store_true", dest="open_browser", help="open browser automatically")
+    p_web.add_argument("--config", type=Path, default=None)
+    p_web.add_argument("--profile", default=None)
     return parser
 
 
@@ -1074,6 +1080,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             config_path=args.config,
             profile=args.profile,
         )
+    if args.command == "web":
+        from .collector import Collector
+        from .web_server import serve_web
+
+        paths = _paths_from_args(args)
+        cfg = load_config(paths=paths, config_path=args.config, profile=args.profile)
+        with Collector(paths=paths, config=cfg, acquire_lock=True) as collector:
+            if collector.read_only:
+                warn(collector.writer_status)
+            return serve_web(
+                collector,
+                bind=args.bind,
+                open_browser=args.open_browser,
+                on_started=lambda url: info(f"Web dashboard ready: {url}"),
+            )
     parser.error(f"unknown command: {args.command}")
     return 2
 

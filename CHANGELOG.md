@@ -2,6 +2,15 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.7.0] - 2026-12-29
+
+### Added
+- Local-only **pixel-cyber web dashboard** (`sethop web` / `sethop-dash --web[=HOST:PORT] [--open]`):
+  - Zero extra dependencies (`http.server.ThreadingHTTPServer` + SSE live stream + offline vanilla HTML/CSS/JS under `sethop/web/`).
+  - Full `sethop-dash` feature parity across Linux, macOS, and Windows: Overview, Analytics (24h quota-hit chart, hop median/p95/success rate, burnt blocks, reset countdown), Logs (Activity + OpenCode tail, search, follow-tail, copy), Diagnostics (mode-aware firewall, leak, TLS, endpoint benchmark + copyable manual command), Last Output, verified Hop, Doctor, Toggle, Connect/Disconnect, Fix proxy, Start/Stop services, redacted `.zip` Report download, themes (`dark`, `light`, `high-contrast`, `mono`), CRT scanline toggle, confirm modals, and masked sudo password modal (Linux/macOS).
+  - Security: loopback-only default (`127.0.0.1:9190`), per-session random token (`HttpOnly; SameSite=Strict` cookie exchange), `Origin` CSRF validation on `POST`, never stores passwords/secrets.
+- Updated `scripts/generate_release.py`, `sethop/install.py`, and `pyproject.toml` to bundle/verify `sethop/web/*`.
+
 ## [1.6.6] - 2026-12-29
 
 ### Fixed
