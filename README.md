@@ -5,9 +5,10 @@
 **Cross-platform installer, mode switcher, and interactive terminal dashboard for [openhop](https://openhop.cfd).**
 
 <p>
+  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.7.0-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
-  <a href="#interactive-dashboard"><img alt="Dashboard" src="https://img.shields.io/badge/dashboard-TUI%20%C2%B7%20Mouse%20%2B%20Keys-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
-  <a href="#quick-start"><img alt="Stack" src="https://img.shields.io/badge/stack-Python%203%20%C2%B7%20Bash%20%C2%B7%20PowerShell-19191b?style=flat-square&labelColor=0f0f10&color=7497b8" /></a>
+  <a href="#interactive-dashboard"><img alt="Dashboard" src="https://img.shields.io/badge/dashboard-TUI%20%2B%20Pixel--Cyber%20Web-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
+  <a href="#quick-start"><img alt="Stack" src="https://img.shields.io/badge/stack-Python%203.9%2B%20%C2%B7%20Bash%20%C2%B7%20PowerShell-19191b?style=flat-square&labelColor=0f0f10&color=7497b8" /></a>
   <a href="https://one.one.one.one/"><img alt="Tunnel" src="https://img.shields.io/badge/tunnel-Cloudflare%20WARP-19191b?style=flat-square&labelColor=0f0f10&color=ffaf5f" /></a>
   <a href="docs/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-19191b?style=flat-square&labelColor=0f0f10&color=949494" /></a>
   <a href="https://github.com/d43m0n1z3r/sethop"><img alt="GitHub" src="https://img.shields.io/badge/github-d43m0n1z3r%2Fsethop-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
@@ -16,10 +17,11 @@
 
 <p>
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#interactive-dashboard">Dashboard</a> ·
+  <a href="#interactive-dashboard">TUI Dashboard</a> ·
+  <a href="#web-dashboard">Web Dashboard</a> ·
   <a href="#mode-switching">Modes</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#project-structure">Structure</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/DOCUMENTATION.md">Docs</a>
 </p>
 
@@ -39,22 +41,22 @@ sethop  ● unlimited  ·  linux                                          next 2
 │ Proxy    ● :40000 listening         │  │ Mode       ● unlimited  lane shim           │
 ╰─────────────────────────────────────╯  ╰─────────────────────────────────────────────╯
 
-╭─ Telemetry ──────────────────────────────────────────────────────────────────────────╮
+╭─ Telemetry ─────────────────────────────────────────────────────── [a] stats ╮
 │ Rotations 4                   Quota hits 12                 Last hop 17:34:41        │
 │ Log        ~/.local/share/opencode/log/opencode.log                                  │
 │ Last quota 17:34:31  AI.Error: Free usage limit reached. Free models work in…        │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 ╭─ Activity ────────────────────────────────────────────────────────────────── [l] all ╮
-│ 17:34:41  ok     Hop completed in 9.4s                                               │
+│ 17:34:41  ok     Hop verified (198.51.100.42) in 9.4s                                │
 │ 17:34:31  warn   Quota hit detected: AI.Error: Free usage limit reached              │
 │ 17:33:12  info   Dashboard ready (linux)                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
-[h] Hop  [d] Doctor  [t] Toggle  [c] Connect  [s] Disconnect  [1] Start svc  [0] Stop svc
-[r] Refresh  [l] Logs  [?] Help
+[h] Hop  [d] Doctor  [D] Diag  [E] Report  [t] Toggle  [c] Connect  [s] Disconnect
+[f] Fix proxy  [1] Start svc  [0] Stop svc  [r] Refresh  [l] Logs  [a] Stats  [?] Help
 ────────────────────────────────────────────────────────────────────────────────────────
-Click or Tab/←→ · Scroll lists · [o] output · [p] pause · [q] quit
+Click or Tab/←→ · [a] stats · [o] output · [y] copy · [p] pause · [q] quit
 ```
 
 ---
@@ -63,14 +65,15 @@ Click or Tab/←→ · Scroll lists · [o] output · [p] pause · [q] quit
 
 | Area | What it does |
 | --- | --- |
-| **Automated Installers** | Detects `apt` (dynamic distro codename), `dnf`, `pacman`, `zypper`, Homebrew on macOS, and silent 64-bit MSI on Windows |
-| **Interactive TUI** | Responsive terminal dashboard with SGR mouse clicks, scroll wheel, keyboard navigation, and zero-flicker rendering |
-| **Live Telemetry** | Real WARP status with Cloudflare trace fallback (`:40000`), egress latency, session uptime, and `systemd` / `launchd` / Windows service monitoring |
-| **Logfmt Quota Parsing** | Pure-Python tail scanner that parses OpenCode logfmt timestamps and messages into local time without external `tail` |
-| **Safe Mode Switching** | Toggle between `unlimited` and `account` modes, verify lane shims before modifying binaries, and validate narrowed, wildcard-free sudoers rules with `visudo -cf` |
-| **Verified Self-Update** | `sethop update` fetches the pinned `release.json`, verifies every file's SHA-256 before writing, and replaces files atomically |
-| **Reversible Uninstall** | Manifest-driven removal, SHA-256-verified restore of the original `opencode`, and ownership-checked sudoers cleanup |
-| **Diagnostics Built In** | Non-blocking `doctor`, `hop`, and service actions with captured scrollable output and live environment path checks |
+| **Automated Installers** | Detects `apt` (deb822 `.sources` + dynamic codename), `dnf`, `pacman`, `zypper`, Homebrew (`launchctl bootstrap/bootout`), and Windows MSI/user-local install (skips `WindowsApps` Python stub, registers `HKCU` uninstall entry) |
+| **Interactive TUI** | Modular `sethop/dashboard/` terminal UI with mouse/keyboard, 4 themes, `NO_COLOR`, `/` log search, `F` follow-tail, `y` clipboard copy, analytics view, deep diagnostics view, report export, and masked sudo password popup (Linux/macOS) |
+| **Pixel-Cyber Web Dashboard** | Offline, zero-dependency local web UI (`sethop web` / `sethop-dash --web`) over `127.0.0.1` with token auth, CSRF check, SSE live updates, CRT toggle, 4 themes, and full TUI parity |
+| **Unified Parallel Collector** | `ThreadPoolExecutor` polling with path/settings caching, single-writer lock (`[RO]` fallback), incremental log scanner, size-rotated JSONL history, and explicit `--agent` / `--attach` IPC |
+| **Headless Observability** | `--json`, `--watch[=SEC]`, and Prometheus `--metrics[=HOST:PORT]` (`/metrics`, `/healthz`) with zero `blessed` dependency |
+| **Self-Healing & Verified Hops** | Opt-in watchdog (`heal.enabled = false` default) with cooldowns, backoff, circuit breaker, cross-platform restarts, and IPv6 `/64` burnt-prefix hop verification |
+| **Deep Diagnostics & Reports** | Mode-aware firewall checks, DNS/IPv6 leak comparison, TLS reachability, TCP `:443` WARP endpoint benchmark, and redacted `.zip`/`.tar.gz` bundle export |
+| **Config, Profiles & Notifications** | TOML config (`tomllib` on 3.11+, strict subset parser on 3.9/3.10), `[profiles.<name>]`, and async desktop/ntfy/Discord/Slack notifications |
+| **Verified Updates & Rollback** | SHA-256 verified atomic `sethop update`, package-owned mode guardrails, and manifest-driven `sethop uninstall` |
 
 ---
 
@@ -140,7 +143,7 @@ powershell -ExecutionPolicy Bypass -File installers\install.ps1 -Account
 
 > **Integrity:** Both installers pin the SHA-256 of `release.json` and verify every staged sethop file against it before installing. The openhop source archive (Linux/macOS) and `openhop.exe` (Windows) are also pinned. A mismatch aborts before any files are written; the override flags above are the only way to opt out for third-party mirrors or local builds.
 
-> **Note:** On Linux, interactive dashboard mode requires Python's `blessed` package (`sudo apt install -y python3-blessed` or `python3 -m pip install blessed`). Snapshot mode (`--once`) works without it.
+> **Note:** On Linux/macOS, interactive TUI mode uses Python's `blessed` package (`sudo apt install -y python3-blessed` or `python3 -m pip install blessed`). If `blessed` is missing, `sethop-dash` prints a notice and automatically falls back to `--once` snapshot output (exit `0`). `--json`, `--watch`, `--metrics`, `--web`, and `--agent` never import `blessed`.
 
 </details>
 
@@ -169,28 +172,45 @@ dashboard\dashboard.bat
 | Flag | Description |
 | --- | --- |
 | `--once` | Print a single non-interactive status snapshot and exit |
-| `--refresh SEC` | Set auto-refresh interval (`1`–`30` seconds, default `2`) |
+| `--json` | Emit one schema-versioned JSON snapshot (no `blessed` required) |
+| `--watch[=SEC]` | Stream JSONL snapshots on stdout (clean SIGINT/SIGTERM exit) |
+| `--metrics[=HOST:PORT]` | Serve Prometheus `/metrics` and `/healthz` (default `127.0.0.1:9100`) |
+| `--web[=HOST:PORT]` | Launch the local pixel-cyber web dashboard (default `127.0.0.1:9190`) |
+| `--open` | Open the web dashboard URL in the default browser (with `--web`) |
+| `--agent` | Run explicit local collector agent (`0600` Unix socket / token TCP) |
+| `--attach` | Attach TUI to a running `--agent` (falls back to embedded collector if absent) |
+| `--config PATH` | Config file override (default `~/.config/sethop/config.toml`) |
+| `--profile NAME` | Named profile from `config.toml` to deep-merge |
+| `--theme NAME` | UI theme: `dark`, `light`, `high-contrast`, or `mono` |
+| `--refresh SEC` | Set auto-refresh interval (`1`–`30` seconds, default `2` or config) |
 | `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
 
 ### Controls
 
 | Input | Action |
 | --- | --- |
-| `h` / click **Hop** | Force a fresh IP / identity (`rotation_count` increments only on success) |
-| `d` / click **Doctor** | Run health check and inspect full output in a scrollable viewer |
-| `t` / click **Toggle** | Switch between `unlimited` and `account` mode (inline confirmation) |
+| `h` / click **Hop** | Verified IP rotation with retry backoff and burnt `/64` prefix rejection |
+| `d` / click **Doctor** | Run upstream health check script and inspect output |
+| `D` / click **Diag** | Open read-only **Deep diagnostics** (firewall, leak, TLS, endpoint benchmark) |
+| `E` / click **Report** | Export a redacted `.zip` diagnostics bundle (never uploaded) |
+| `t` / click **Toggle** | Switch between `unlimited` and `account` mode (inline confirmation + sudo popup if needed) |
 | `c` / `s` | Connect / disconnect Cloudflare WARP |
-| `f` / click **Fix proxy** | Stop `warp-taskbar`, set MASQUE protocol, switch WARP to proxy `:40000`, and reconnect |
-| `1` / `0` | Start / stop openhop background services (non-interactive `sudo -n` on Linux) |
-| `l` / click **Activity** or **Telemetry** | Open scrollable **Logs** view (`Activity` and `OpenCode log` tabs) |
+| `f` / click **Fix proxy** | Stop `warp-taskbar`, set MASQUE protocol, switch WARP to proxy `:40000`, reconnect & wait |
+| `1` / `0` | Start / stop openhop background services (Linux systemd + masked sudo popup, macOS `launchd`, Windows `openhop.exe`) |
+| `a` / click **Stats** | Open **Analytics** view (24h quota-hit sparkline, hop median/p95/rate, UTC reset countdown) |
+| `l` / click **Activity** or **Telemetry** | Open **Logs** view (`/` search, `n`/`N` next/prev match, `F` follow-tail) |
+| `y` | Copy egress IP, endpoint command, logs, or last output to clipboard (native / OSC 52) |
 | `o` | View output from the last command |
 | `p` / click refresh timer | Pause / resume auto-refresh |
 | `+` / `-` | Adjust refresh interval (`1s`–`30s`) |
-| `r` | Trigger immediate refresh and egress IP re-check |
+| `r` | Trigger immediate refresh (or re-run diagnostics inside `[D]`) |
 | `Tab` / `←` `→` + `Enter` | Move focus across action bar buttons and run |
-| **Scroll wheel** | Scroll Activity feed on main view, or active list in Logs / Output / Help |
-| **Right-click** / `Esc` / `q` | Close overlay, cancel confirmation, or quit cleanly |
+| `[` / `]` | Cycle panel focus border |
+| **Scroll wheel** | Scroll Activity feed on main view, or active list in sub-views |
+| **Right-click** / `Esc` / `q` | Close overlay, cancel confirmation/password modal, or quit cleanly |
 | `?` | Open **Help & diagnostics** view with live resolved binary/log paths |
+
+> **Masked sudo popup (Linux & macOS):** Actions always try `sudo -n` first (using the narrowed allow-list). Only when sudo asks for a password does the TUI open a centered masked popup that sends input via `stdin` to `sudo -S -p "" -v` and wipes the buffer immediately.
 
 ### Status Indicators
 
@@ -200,6 +220,24 @@ dashboard\dashboard.bat
 | `◐` amber | Connecting, ToS prompt fallback, account mode, warning |
 | `○` gray | Disconnected, inactive, not installed |
 | `✕` red | Error, failed service, daemon down |
+
+---
+
+## Web Dashboard
+
+Launch the local, zero-dependency **pixel-cyber web dashboard** anytime:
+
+```bash
+sethop web --open
+# or
+sethop-dash --web --open
+# custom loopback bind
+sethop-dash --web=127.0.0.1:9195
+```
+
+- **Full TUI parity:** `overview`, `analytics` (24h quota-hit bar chart, hop median/p95/success rate, burnt blocks, reset countdown), `logs` (search, follow-tail, copy), `diagnostics` (mode-aware firewall, leak, TLS, endpoint benchmark + copyable command), `output`, redacted `.zip` report download, 4 themes, CRT scanline toggle, confirm modals, and masked sudo password modal (Linux/macOS).
+- **Offline & cross-platform:** Pure Python stdlib (`ThreadingHTTPServer` + SSE) and vanilla HTML/CSS/JS bundled under `sethop/web/`. Works on Linux, macOS, and Windows with no Node/npm build step.
+- **Security:** Binds `127.0.0.1:9190` only by default, exchanges a per-session random token into an `HttpOnly; SameSite=Strict` cookie, validates `Origin` on `POST`, and never stores passwords or webhook secrets.
 
 ---
 
@@ -241,14 +279,20 @@ sethop toggle status
 
 ## CLI, Updates & Uninstall
 
-Version `1.0.0` ships a single Python core (`python3 -m sethop`, installed as `sethop`). The toggle and uninstall wrappers, installers, and dashboard all delegate to it.
+Version **`1.7.0`** ships a single Python core (`python3 -m sethop`, installed as `sethop`) requiring Python **3.9+**. The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
 
 | Command | What it does |
 | --- | --- |
 | `sethop status [--json]` | Show mode, installed sethop/openhop versions, and paths |
 | `sethop version [--json]` | Print sethop and pinned openhop versions |
-| `sethop verify [--json]` | Check every installed file against the install manifest |
+| `sethop verify [--json]` | Check installed files against the install manifest (integration-only in package mode) |
 | `sethop toggle <unlimited\|account\|status>` | Switch modes / inspect mode |
+| `sethop config <show\|validate> [--effective] [--profile NAME] [--json]` | Inspect merged effective config (secrets redacted) or validate `config.toml` |
+| `sethop history [--limit N] [--type TYPE] [--json]` | Inspect recorded JSONL events |
+| `sethop stats [--json]` | Show hop duration median/p95/rate, quota-hit trends, burnt blocks & reset countdown |
+| `sethop diagnostics [--skip-endpoints] [--apply-endpoint IP:PORT] [--json]` | Read-only firewall, DNS/IPv6 leak, TLS, and endpoint checks |
+| `sethop report [--output FILE] [--no-logs] [--redact-ips MODE] [--json]` | Export a redacted `.zip` or `.tar.gz` diagnostics bundle |
+| `sethop web [--bind HOST:PORT] [--open]` | Launch the local pixel-cyber web dashboard |
 | `sethop update [--check] [--force] [--dry-run] [--base-url URL]` | Fetch `release.json`, verify all file hashes, then update atomically |
 | `sethop sudoers [--write] [--user USER] [--dry-run]` | Print (or install) the exact-allow-list sudoers rule |
 | `sethop uninstall [--dry-run] [--yes] [--keep-config\|--purge]` | Remove sethop/openhop, restore `opencode`, clean up sudoers |
@@ -291,7 +335,12 @@ flowchart LR
 | Toggle / uninstall scripts | `~/.local/share/sethop/{toggle,uninstall}.sh` | `~/.local/share/sethop/{toggle,uninstall}.sh` | `%LOCALAPPDATA%\sethop\{toggle,uninstall}.ps1` |
 | Release metadata copy | `~/.local/share/sethop/release.json` | `~/.local/share/sethop/release.json` | `%LOCALAPPDATA%\sethop\release.json` |
 | Install manifest | `~/.local/state/sethop/install-manifest.json` | `~/.local/state/sethop/install-manifest.json` | `%LOCALAPPDATA%\sethop\install-manifest.json` |
-| Dashboard state | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` | `%LOCALAPPDATA%\sethop\dashboard-state.json` |
+| Config file | `~/.config/sethop/config.toml` | `~/.config/sethop/config.toml` | `%APPDATA%\sethop\config.toml` |
+| History store | `~/.local/state/sethop/history.jsonl` | `~/.local/state/sethop/history.jsonl` | `%LOCALAPPDATA%\sethop\history.jsonl` |
+| Collector state & lock | `~/.local/state/sethop/{state.json,writer.lock}` | `~/.local/state/sethop/{state.json,writer.lock}` | `%LOCALAPPDATA%\sethop\{state.json,writer.lock}` |
+| Installer log | `~/.local/state/sethop/install.log` | `~/.local/state/sethop/install.log` | — |
+| Legacy dashboard state | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` | `%LOCALAPPDATA%\sethop\dashboard-state.json` |
+| Web UI assets | `~/.local/share/sethop/sethop/web/` | `~/.local/share/sethop/sethop/web/` | `%LOCALAPPDATA%\sethop\sethop\web\` |
 | openhop source / bin | `~/.local/share/sethop/openhop-e796fe9` | `~/.local/share/sethop/openhop-e796fe9` | `%LOCALAPPDATA%\sethop\openhop.exe` |
 | Lane shim | `~/.local/bin/opencode` | `~/.local/bin/opencode` | Managed by `openhop.exe` |
 | WARP CLI | `/usr/bin/warp-cli` | `/usr/local/bin/warp-cli` or `/opt/homebrew/bin/warp-cli` | `%ProgramFiles%\Cloudflare\Cloudflare WARP\warp-cli.exe` |
@@ -338,7 +387,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.0.0` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
+The generated file is headed `# Managed by sethop 1.7.0` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
 
 **Handle exhausted `/64` blocks** — *When `sethop-dash` shows many burnt blocks before the ~`01:05 UTC` daily reset.*
 
@@ -359,29 +408,34 @@ See [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md#troubleshooting-guide) for ful
 ```text
 sethop/
 ├── installers/
-│   ├── install.sh              # Linux & macOS verified installer
-│   ├── install.ps1             # Windows verified installer
+│   ├── install.sh              # Linux & macOS verified installer (deb822, launchctl bootstrap, install.log)
+│   ├── install.ps1             # Windows verified installer (WindowsApps check, HKCU uninstall entry)
 │   ├── toggle.sh / toggle.ps1  # Thin wrappers -> python -m sethop toggle
 │   ├── uninstall.sh            # Linux & macOS uninstaller wrapper
 │   └── uninstall.ps1           # Windows uninstaller wrapper
 ├── sethop/                     # Single-source-of-truth Python core & CLI
-│   ├── cli.py                  # status/version/toggle/update/verify/uninstall/...
-│   ├── install.py              # verified install + atomic update
-│   ├── uninstall.py            # manifest-driven rollback & cleanup
-│   ├── core.py                 # lane shim, narrowed sudoers, launchd
-│   ├── integrity.py            # SHA-256 verification & release schema checks
-│   ├── manifest.py             # install manifest helpers
-│   ├── paths.py                # platform path resolution
-│   └── util.py                 # atomic writes, version compare, runners
-├── scripts/
-│   └── generate_release.py     # Regenerate release.json and installer pins
+│   ├── cli.py                  # status/version/toggle/config/history/stats/diagnostics/report/web/...
+│   ├── config.py / toml_compat.py  # TOML config, profiles, validation, Python 3.9/3.10 subset parser
+│   ├── probes.py / collector.py    # Parallel collector, caching, Snapshot, WriterLock
+│   ├── logscan.py / history.py     # Incremental log scanner, JSONL store & analytics
+│   ├── metrics.py              # Prometheus exporter & loopback /metrics + /healthz
+│   ├── diagnostics.py / report.py  # Mode-aware diagnostics, endpoint benchmark & redacted bundles
+│   ├── heal.py / notify.py     # Opt-in self-healing, verified hops & async notifications
+│   ├── platform_checks.py      # OS-release/deb822, WSL, and WindowsApps stub helpers
+│   ├── web_server.py           # Authenticated loopback HTTP + SSE web dashboard backend
+│   ├── web/                    # Offline pixel-cyber UI (index.html, style.css, app.js)
+│   ├── dashboard/              # Modular TUI (app, views, render, widgets, theme, input, agent)
+│   ├── install.py / uninstall.py / core.py / integrity.py / manifest.py / paths.py / util.py
+├── packaging/                  # Homebrew, Scoop, winget, and AUR templates
+├── pyproject.toml              # Package metadata & sethop / sethop-dash entry points
+├── scripts/generate_release.py # Regenerate release.json (recursive sethop/**/*.py + sethop/web/*)
 ├── release.json                # Versioned file hashes + upstream pins
-├── dashboard/
-│   ├── dashboard.py            # Cross-platform interactive TUI (keyboard + mouse)
-│   ├── dashboard-launcher.sh   # POSIX launcher (prefers local checkout)
-│   └── dashboard.bat           # Windows launcher (prefers local checkout)
-├── tests/                      # Isolated stdlib/unittest + pytest suite
-├── .github/workflows/ci.yml    # Python 3.9/3.12 tests + installer syntax checks
+├── dashboard/                  # Thin compatibility shim & launchers
+├── tests/                      # Isolated pytest/unittest suite (120+ tests)
+├── .github/workflows/
+│   ├── ci.yml                  # Python 3.9 (ubuntu-24.04) / 3.12 + PowerShell parse
+│   └── release.yml             # Tag-triggered source archives + SHA256SUMS release
+├── CHANGELOG.md
 ├── docs/
 │   ├── README.md               # User guide
 │   ├── DOCUMENTATION.md        # Architecture, configuration & troubleshooting
@@ -400,8 +454,9 @@ python3 scripts/generate_release.py --check
 
 ## Documentation
 
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.7.0`
 - **[docs/README.md](docs/README.md)** — Full user guide and platform setup instructions
-- **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)** — Technical architecture, security notes, and troubleshooting
+- **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)** — Technical architecture, config schema, security notes, and troubleshooting
 
 ---
 

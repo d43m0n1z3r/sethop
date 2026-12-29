@@ -1,6 +1,6 @@
 # sethop
 
-Automated installer for openhop on Windows, Linux, and macOS. Current release: **sethop 1.0.0**.
+Automated installer for openhop on Windows, Linux, and macOS. Current release: **sethop 1.7.0**.
 
 **This is a wrapper script** around the official openhop project from [openhop.cfd](https://openhop.cfd).
 openhop is an independent, unofficial project that works around OpenCode's free-tier limit.
@@ -93,7 +93,7 @@ Switch between unlimited and account modes anytime with `sethop toggle unlimited
 Release metadata and installer pins fail closed:
 
 - Both installers pin the SHA-256 of `release.json` (`SETHOP_RELEASE_JSON_SHA256` in Bash, `$SethopReleaseJsonSha256` in PowerShell).
-- The staged sethop files (`sethop/*.py`, `dashboard/dashboard.py`, toggle/uninstall wrappers) are verified against every hash in `release.json`.
+- The staged sethop files (`sethop/**/*.py`, `sethop/web/*.{html,css,js}`, `dashboard/dashboard.py`, toggle/uninstall wrappers) are verified against every hash in `release.json`.
 - openhop upstream is pinned: source `openhop-e796fe9` zip SHA-256 `b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a`; Windows `openhop.exe` 4.1.4 SHA-256 `65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a`.
 - A hash mismatch aborts before installation; no unverified file is executed.
 
@@ -112,7 +112,8 @@ Installers and `sethop update` also honor `SETHOP_RELEASE_BASE` to fetch release
 
 #### Prerequisites
 - Windows 10 or 11 (64-bit)
-- Administrator privileges
+- Administrator privileges (only for routing mode; `-Account` / `-NoWarp` are user-local and need no elevation)
+- Python 3.9+ (Microsoft Store `WindowsApps` aliases are skipped automatically; install via `winget install -e --id Python.Python.3.12`)
 - OpenCode Desktop or CLI installed
 - Internet connection
 
@@ -133,10 +134,10 @@ powershell -ExecutionPolicy Bypass -File installers\install.ps1 -Account
 ```
 
 #### What Gets Installed
-- Cloudflare WARP (Windows installer)
-- Verified `openhop.exe` (downloaded from openhop.cfd, SHA-256 checked)
-- sethop Python core, `sethop` / `sethop-dash` launchers, dashboard, and toggle/uninstall scripts
-- Desktop shortcut to openhop
+- Cloudflare WARP (Windows installer, skipped in `-Account` / `-NoWarp`)
+- Verified `openhop.exe` (downloaded from openhop.cfd, SHA-256 checked, skipped in `-Account` / `-NoWarp`)
+- sethop Python core, `sethop` / `sethop-dash` launchers (`py -3` aware), pixel-cyber web UI assets, and toggle/uninstall scripts
+- Desktop shortcut to openhop and per-user Add/Remove Programs entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\sethop`)
 - Install manifest at `%LOCALAPPDATA%\sethop\install-manifest.json`
 - First-time setup wizard
 
@@ -151,11 +152,13 @@ powershell -ExecutionPolicy Bypass -File installers\install.ps1 -Account
 ### Linux
 
 #### Prerequisites
-- Linux with systemd (Debian/Ubuntu/Kali/Fedora/Arch/openSUSE/NixOS)
-- Python 3
+- Linux with systemd (required for routing mode; `--account` / `--no-warp` work on non-systemd/WSL systems)
+- Python 3.9+
 - curl
-- `/dev/net/tun` (TUN device for WARP)
-- sudo access
+- `/dev/net/tun` (TUN device for WARP routing mode)
+- sudo access (routing mode only)
+
+> Install logs are saved with timestamps and an `ERR` trap at `~/.local/state/sethop/install.log`. Debian 12+ and Ubuntu 22.04+ use deb822 `/etc/apt/sources.list.d/cloudflare-client.sources`.
 
 #### Quick Install
 
@@ -259,19 +262,35 @@ sethop-dash
 dashboard\dashboard.bat
 ```
 
-**Dashboard Features:**
-- Real-time WARP link monitoring (with Cloudflare trace fallback)
-- Live service status (`guard`, `keeper`, `warp-svc`, `launchd`, Windows)
-- OpenCode quota hit detection (logfmt-aware timestamps & messages)
-- Scrollable Activity & OpenCode log viewer (`[l]`), command output viewer (`[o]`), and Help/diagnostics (`[?]`)
-- Interactive controls:
-  - `[h]` Hop (force new IP)
-  - `[d]` Doctor (health check)
+**Interactive Dashboard (TUI) & Web Dashboard:**
+
+- **TUI controls:**
+  - `[h]` Hop (verified IP rotation with burnt `/64` retry)
+  - `[d]` Doctor (upstream health script) · `[D]` Deep diagnostics (firewall, leak, TLS, endpoint benchmark)
+  - `[E]` Export redacted `.zip` report bundle (never uploaded)
   - `[t]` Toggle mode (unlimited/account, with confirmation)
   - `[c]` / `[s]` Connect / disconnect WARP
-  - `[f]` Fix proxy (stop `warp-taskbar`, set MASQUE, switch WARP to `:40000`)
-  - `[1]` / `[0]` Start / stop services
-  - `[r]` Refresh · `[p]` Pause · `[+/-]` Interval · `[q]` Quit
+  - `[f]` Fix proxy (stop `warp-taskbar`, set MASQUE, switch WARP to `:40000`, wait for listener)
+  - `[1]` / `[0]` Start / stop services (with masked sudo password popup on Linux/macOS if needed)
+  - `[a]` Analytics (24h quota-hit sparkline, hop median/p95/rate, UTC reset countdown)
+  - `[l]` Logs (`/` search, `n`/`N` match jump, `F` follow-tail) · `[y]` Copy · `[o]` Output · `[?]` Help
+  - `[r]` Refresh · `[p]` Pause · `[+/-]` Interval · `[`/`]` Panel focus · `[q]` Quit
+
+- **Pixel-cyber Web Dashboard:**
+  ```bash
+  sethop web --open
+  # or
+  sethop-dash --web --open
+  ```
+  Loopback-only (`127.0.0.1:9190`), token + `Origin` CSRF protected, live SSE stream, zero external dependencies, offline across Linux, macOS, and Windows.
+
+- **Headless modes (no `blessed` required):**
+  ```bash
+  sethop-dash --json
+  sethop-dash --watch=5
+  sethop-dash --metrics=127.0.0.1:9100
+  sethop-dash --agent / --attach
+  ```
 
 The dashboard auto-refreshes every 2 seconds and shows:
 - Current mode (unlimited/account)
@@ -290,6 +309,12 @@ The installers put a `sethop` command in `~/.local/bin` (Windows: `%LOCALAPPDATA
 | `sethop version [--json]` | Print sethop and pinned openhop versions |
 | `sethop verify [--json]` | Verify installed files against the install manifest |
 | `sethop toggle unlimited\|account\|status` | Switch mode or print current mode |
+| `sethop config show\|validate [--effective] [--profile NAME] [--json]` | Show merged config (secrets redacted) or validate `config.toml` |
+| `sethop history [--limit N] [--type TYPE] [--json]` | Show recorded JSONL history events |
+| `sethop stats [--json]` | Show hop stats, quota-hit trends, burnt blocks & reset countdown |
+| `sethop diagnostics [--skip-endpoints] [--apply-endpoint IP:PORT] [--json]` | Run read-only firewall, leak, TLS, and endpoint checks |
+| `sethop report [--output FILE] [--no-logs] [--redact-ips MODE] [--json]` | Export redacted `.zip`/`.tar.gz` diagnostics bundle |
+| `sethop web [--bind HOST:PORT] [--open]` | Launch the local pixel-cyber web dashboard |
 | `sethop update [--check] [--force] [--dry-run]` | Verify and install a newer release |
 | `sethop sudoers [--write] [--user USER] [--dry-run]` | Print or install the narrowed sudoers rule |
 | `sethop uninstall [--dry-run] [--yes] [--keep-config\|--purge]` | Restore `opencode`, remove sethop-owned files and sudoers safely |
@@ -527,7 +552,7 @@ sudo visudo -cf /etc/sudoers.d/opencode-unlimited
 systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
-The generated file starts with `# Managed by sethop 1.0.0` and records its hash in the install manifest so uninstall can verify ownership. `sethop sudoers` without `--write` prints the rule; `--dry-run` previews installation without writing.
+The generated file starts with `# Managed by sethop 1.7.0` and records its hash in the install manifest so uninstall can verify ownership. `sethop sudoers` without `--write` prints the rule; `--dry-run` previews installation without writing.
 
 **Rate limits persist / `/64` blocks used up:**
 - *When to use:* `sethop-dash` shows many burnt blocks (e.g., `Rotations 25 (23 burnt)`).
@@ -561,8 +586,12 @@ systemctl --user restart opencode-unlimited-guard.service
 
 **launchd agents not running:**
 ```bash
-launchctl load ~/Library/LaunchAgents/opencode-unlimited.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/opencode-unlimited.plist
+launchctl list | grep opencode
 ```
+
+**Gatekeeper quarantine warning:**
+Open **System Settings → Privacy & Security** to allow the app, or explicitly remove quarantine with `xattr -d com.apple.quarantine <path>`.
 
 ---
 
@@ -642,27 +671,33 @@ OpenCode → Lane Shim → WARP (port 40000) → Cloudflare → Fresh IPv6 /64
 
 **Windows:**
 - openhop: `%LOCALAPPDATA%\sethop\openhop.exe`
-- sethop core / CLI / dashboard: `%LOCALAPPDATA%\sethop\`
+- sethop core / CLI / dashboard / web UI: `%LOCALAPPDATA%\sethop\`
+- Config: `%APPDATA%\sethop\config.toml`
+- History & collector state: `%LOCALAPPDATA%\sethop\{history.jsonl,state.json,writer.lock}`
 - Install manifest: `%LOCALAPPDATA%\sethop\install-manifest.json`
 - WARP: `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\`
-- Config: `%LOCALAPPDATA%\openhop\`
+- Upstream openhop config/logs: `%LOCALAPPDATA%\openhop\`
 
 **Linux:**
-- openhop: `~/.local/share/opencode-unlimited/`
-- sethop core / dashboard / wrappers: `~/.local/share/sethop/`
-- CLI view launchers: `~/.local/bin/sethop`, `~/.local/bin/sethop-dash`
+- openhop data & guard state: `~/.local/share/opencode-unlimited/`
+- sethop core / dashboard / web UI / wrappers: `~/.local/share/sethop/`
+- CLI launchers: `~/.local/bin/sethop`, `~/.local/bin/sethop-dash`
+- Config: `~/.config/sethop/config.toml`
+- History, collector state, lock & install log: `~/.local/state/sethop/{history.jsonl,state.json,writer.lock,install.log}`
 - Install manifest: `~/.local/state/sethop/install-manifest.json`
-- Dashboard state: `~/.local/state/sethop-dash/state.json`
+- Legacy dashboard state (migrated once): `~/.local/state/sethop-dash/state.json`
 - WARP: `/usr/bin/warp-cli`
 - Services: `/etc/systemd/system/opencode-unlimited-keeper.service`
 - Narrowed sudoers: `/etc/sudoers.d/opencode-unlimited`
 - Lane shim: `~/.local/bin/opencode`
 
 **macOS:**
-- openhop: `~/.local/share/opencode-unlimited/`
-- sethop core / dashboard / wrappers: `~/.local/share/sethop/`
+- openhop data & guard state: `~/.local/share/opencode-unlimited/`
+- sethop core / dashboard / web UI / wrappers: `~/.local/share/sethop/`
+- Config: `~/.config/sethop/config.toml`
+- History, collector state, lock & install log: `~/.local/state/sethop/{history.jsonl,state.json,writer.lock,install.log}`
 - Install manifest: `~/.local/state/sethop/install-manifest.json`
-- WARP: `/usr/local/bin/warp-cli` (Homebrew)
+- WARP: `/usr/local/bin/warp-cli` or `/opt/homebrew/bin/warp-cli`
 - Agents: `~/Library/LaunchAgents/opencode-unlimited.plist`
 - Lane shim: `~/.local/bin/opencode`
 

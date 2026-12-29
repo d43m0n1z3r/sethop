@@ -1,6 +1,6 @@
 # sethop Documentation
 
-Complete documentation for the openhop automated setup project.
+Complete documentation for the openhop automated setup project (**sethop v1.7.0**).
 
 ---
 
@@ -469,10 +469,10 @@ sethop uninstall --yes --purge
 
 ### Versioning
 
-- Package version: `sethop.__version__ = "1.0.0"` in `sethop/__init__.py`
+- Package version: `sethop.__version__ = "1.7.0"` in `sethop/__init__.py`
 - Release metadata: `release.json` (`schema: 1`, `version`, per-file SHA-256 `files`, pinned `upstream` openhop source and Windows exe metadata)
 - Pinned upstream: openhop source `e796fe9` (`https://openhop.cfd/download/openhop-source-e796fe9.zip`, SHA-256 `b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a`); Windows `openhop.exe` `4.1.4` (`https://openhop.cfd/download/openhop.exe`, SHA-256 `65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a`)
-- `scripts/generate_release.py` walks tracked files (`sethop/*.py`, `dashboard/dashboard.py`, `installers/toggle.*`, `installers/uninstall.*`), writes `release.json`, and updates installer pins
+- `scripts/generate_release.py` walks tracked files (`sethop/**/*.py`, `sethop/web/*.{html,css,js}`, `dashboard/dashboard.py`, `installers/toggle.*`, `installers/uninstall.*`), writes `release.json`, and updates installer pins
 - `scripts/generate_release.py --check` fails if `release.json` or either installer pin is stale (also enforced in tests and CI)
 
 ### Installer Integrity
@@ -872,7 +872,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.0.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
+The generated file is headed `# Managed by sethop 1.7.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
 
 #### Rate Limits Persist / All Cloudflare `/64` Blocks Used Up
 
@@ -1244,10 +1244,14 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | sethop core | `%LOCALAPPDATA%\sethop\sethop\` | `~/.local/share/sethop/sethop/` | `~/.local/share/sethop/sethop/` |
 | CLI launcher | `%LOCALAPPDATA%\sethop\sethop.cmd` | `~/.local/bin/sethop` | `~/.local/bin/sethop` |
 | Dashboard | `%LOCALAPPDATA%\sethop\dashboard.py` | `~/.local/share/sethop/dashboard.py` | `~/.local/share/sethop/dashboard.py` |
+| Web UI assets | `%LOCALAPPDATA%\sethop\sethop\web\` | `~/.local/share/sethop/sethop/web/` | `~/.local/share/sethop/sethop/web/` |
 | Toggle / uninstall scripts | `%LOCALAPPDATA%\sethop\{toggle,uninstall}.ps1` | `~/.local/share/sethop/{toggle,uninstall}.sh` | `~/.local/share/sethop/{toggle,uninstall}.sh` |
 | Release metadata copy | `%LOCALAPPDATA%\sethop\release.json` | `~/.local/share/sethop/release.json` | `~/.local/share/sethop/release.json` |
+| sethop config | `%APPDATA%\sethop\config.toml` | `~/.config/sethop/config.toml` | `~/.config/sethop/config.toml` |
+| sethop history / state / lock | `%LOCALAPPDATA%\sethop\{history.jsonl,state.json,writer.lock}` | `~/.local/state/sethop/{history.jsonl,state.json,writer.lock}` | `~/.local/state/sethop/{history.jsonl,state.json,writer.lock}` |
 | Install manifest | `%LOCALAPPDATA%\sethop\install-manifest.json` | `~/.local/state/sethop/install-manifest.json` | `~/.local/state/sethop/install-manifest.json` |
-| Dashboard state | `%LOCALAPPDATA%\sethop\dashboard-state.json` | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` |
+| Installer log | — | `~/.local/state/sethop/install.log` | `~/.local/state/sethop/install.log` |
+| Legacy dashboard state | `%LOCALAPPDATA%\sethop\dashboard-state.json` | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` |
 | Sudoers (narrow allow-list) | — | `/etc/sudoers.d/opencode-unlimited` | — |
 | WARP | `%LOCALAPPDATA%\Cloudflare\Cloudflare WARP\` | `/usr/bin/warp-cli` | `/usr/local/bin/warp-cli` |
 | Lane shim | N/A (openhop.exe handles it) | `~/.local/bin/opencode` | `~/.local/bin/opencode` |
@@ -1255,7 +1259,7 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Logs | `%LOCALAPPDATA%\openhop\logs\` | `~/.local/share/opencode-unlimited/logs/` | `~/.local/share/opencode-unlimited/logs/` |
 | Services | Windows Services | systemd | launchd |
 
-### Advanced Features Reference (v1.1.0 – v1.6.0)
+### Advanced Features Reference (v1.1.0 – v1.7.0)
 
 #### State & Configuration Paths
 
@@ -1275,9 +1279,11 @@ sethop config validate
 sethop config show --effective --profile work
 ```
 
-#### Headless Observability & Local Agent
+#### Headless Observability, Web Dashboard & Local Agent
 
 ```bash
+sethop web --open                      # pixel-cyber local web UI (127.0.0.1:9190)
+sethop-dash --web=127.0.0.1:9195       # alternate bind address
 sethop-dash --json
 sethop-dash --watch=5
 sethop-dash --metrics=127.0.0.1:9100   # serves /metrics and /healthz
@@ -1285,15 +1291,21 @@ sethop-dash --agent                    # explicit local IPC agent (0600 socket /
 sethop-dash --attach                   # attach TUI to running agent (falls back if absent)
 ```
 
+The web dashboard (`sethop/web_server.py` + `sethop/web/`) uses only the Python standard library and offline vanilla HTML/CSS/JS, binds strictly to loopback by default, enforces a per-session random auth token (`HttpOnly; SameSite=Strict` cookie) + `Origin` CSRF check on `POST`, and provides full parity with `sethop-dash` across Linux, macOS, and Windows.
+
 #### History, Diagnostics & Redacted Report
 
 ```bash
 sethop history --limit 50 --json
 sethop stats --json
 sethop diagnostics --json
-sethop diagnostics --apply-endpoint <ip:port>  # foreground CLI only, interactive sudo
+sethop diagnostics --apply-endpoint <ip:port>  # foreground CLI only; interactive sudo on POSIX, direct on Windows
 sethop report --output sethop-report.zip --redact-ips partial
 ```
+
+- **Firewall check parity:** Linux inspects `OUC_LEAKGUARD` via exact allow-listed `iptables`/`ip6tables -nL` calls **only** in full TUN `warp` mode (skipped in `WarpProxy` / VPS mode to match upstream `warp-keeper.sh`), falling back to non-privileged `systemctl is-active` and `nft list tables` when missing; macOS runs read-only `pfctl -s info`; Windows runs read-only `netsh advfirewall show allprofiles state`.
+- **Endpoint benchmark:** Probes TCP `:443` RTT on default UDP `:2408` candidate IPs cross-platform and outputs a copyable manual command (never auto-applied).
+- **Masked password popup (Linux & macOS):** TUI and web actions always try `sudo -n` first and open a masked modal sending input once via `stdin` to `sudo -S -p "" -v` only when sudo requests a password.
 
 #### Safety Defaults
 
