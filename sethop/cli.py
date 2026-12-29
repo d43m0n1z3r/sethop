@@ -29,6 +29,7 @@ from .core import (
     launchd_load,
     launchd_unload,
     restore_opencode,
+    stop_opencode_service,
     sudoers_contents,
     write_proxy_env,
 )
@@ -102,7 +103,7 @@ def _service_cmd(
     argv = [systemctl]
     if scope_user:
         argv.append("--user")
-    argv.append(verb)
+    argv.extend([verb, unit])
     if privileged:
         return _call_runner(_priv_runner(env, priv_runner), argv, env)
     return _call_runner(runner, argv, env)
@@ -305,6 +306,9 @@ def _toggle_unlimited_posix(
                     ok(f"Local proxy daemon running (PID {st.get('pid')})")
                 else:
                     warn(str(st.get("error") or "could not start local proxy daemon"))
+        svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
+        if svc_count > 0:
+            ok(svc_msg)
         heading("Unlimited mode active (rootless)", "Zero sudo — run opencode normally")
         return 0
 
@@ -404,6 +408,10 @@ def _toggle_unlimited_posix(
                 return 1
             ok("guard service restarted")
 
+    svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
+    if svc_count > 0:
+        ok(svc_msg)
+
     heading("Unlimited mode active", "Run opencode normally — auto-rotation is enabled")
     return 0
 
@@ -417,19 +425,21 @@ def _toggle_account_posix(
 ) -> int:
     backend, rootless, _ = _effective_router_mode(paths, env)
     heading("sethop · switching to account mode", "Direct connection — routing disabled")
+    if dry_run:
+        say("Would stop local sethop proxy / guard daemons (if running)")
+    else:
+        from .router import stop_guard_daemon
+
+        stop_guard_daemon(paths)
+        try:
+            from .proxy import stop_proxy_daemon
+
+            stop_proxy_daemon(paths)
+        except ImportError:
+            pass
+
     if rootless or backend in ("proxy", "pool"):
-        if dry_run:
-            say("Would stop local sethop proxy / guard daemons (if running)")
-        else:
-            from .router import stop_guard_daemon
-
-            stop_guard_daemon(paths)
-            try:
-                from .proxy import stop_proxy_daemon
-
-                stop_proxy_daemon(paths)
-            except ImportError:
-                pass
+        pass
     elif paths.platform == "macos":
         if dry_run:
             say("Would unload launchd agent")
@@ -483,6 +493,10 @@ def _toggle_account_posix(
     else:
         ok(msg)
 
+    svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
+    if svc_count > 0:
+        ok(svc_msg)
+
     heading("Account mode active", "opencode now connects directly without routing")
     return 0
 
@@ -507,6 +521,9 @@ def _toggle_windows(
                 bad(msg)
                 return 1
             ok(msg)
+            svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
+            if svc_count > 0:
+                ok(svc_msg)
             heading("Unlimited mode active", "Use OpenCode normally — proxy shim enabled")
             return 0
         heading("sethop · switching to unlimited mode", "WARP + openhop + automatic rotation")
@@ -533,6 +550,9 @@ def _toggle_windows(
                 bad(f"Failed to start openhop: {err.strip() or rc}")
                 return 1
             ok("openhop started in tray")
+        svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
+        if svc_count > 0:
+            ok(svc_msg)
         heading("Unlimited mode active", "Use OpenCode normally — auto-rotation is enabled")
         return 0
     if mode == "account":
@@ -559,6 +579,9 @@ def _toggle_windows(
                     ok("openhop stopped")
                 else:
                     ok("openhop was not running")
+        svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
+        if svc_count > 0:
+            ok(svc_msg)
         heading("Account mode active", "OpenCode now connects directly without routing")
         return 0
     bad(f"Invalid mode: {mode} (use 'unlimited', 'account', or 'status')")

@@ -729,6 +729,96 @@ def launchd_unload(
     return False, f"launchd unload failed: {detail}"
 
 
+def stop_opencode_service(
+    paths: Paths,
+    *,
+    runner=run_cmd,
+    env: Optional[Mapping[str, str]] = None,
+    dry_run: bool = False,
+) -> Tuple[int, str]:
+    """Stop stale background ``opencode serve --service`` daemons (cross-platform).
+
+    Only matches the background service daemon so interactive ``opencode``
+    sessions are left untouched. Returns ``(stopped_count, message)``.
+    """
+    import signal
+
+    def _run(argv: Sequence[str], timeout: float = 10.0):
+        try:
+            res = runner(list(argv), timeout=timeout, env=env)
+        except TypeError:
+            res = runner(list(argv))
+        if len(res) == 4:
+            return res
+        rc_r, out_r, err_r = res
+        return rc_r, out_r, err_r, None
+
+    if paths.platform == "windows":
+        ps_cmd = (
+            "Get-CimInstance Win32_Process -Filter \"Name='opencode.exe'\" "
+            "| Where-Object { $_.CommandLine -match '\\bserve\\b' -and $_.CommandLine -match '--service' } "
+            "| Select-Object -ExpandProperty ProcessId"
+        )
+        rc, out, _, run_err = _run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            timeout=10.0,
+        )
+        if run_err or rc != 0:
+            return 0, "Could not inspect opencode background service"
+        pids: List[int] = []
+        for line in (out or "").splitlines():
+            tok = line.strip()
+            if tok.isdigit():
+                pid = int(tok)
+                if pid != os.getpid():
+                    pids.append(pid)
+        if not pids:
+            return 0, "No stale opencode service running"
+        if dry_run:
+            return len(pids), f"Would stop {len(pids)} stale opencode service process(es)"
+        stopped = 0
+        for pid in pids:
+            tk_rc, _, _, tk_err = _run(["taskkill", "/PID", str(pid), "/F"], timeout=10.0)
+            if tk_rc == 0 and not tk_err:
+                stopped += 1
+        return stopped, f"Stopped {stopped} stale opencode service process(es)"
+
+    rc, out, _, run_err = _run(["ps", "-eo", "pid=,args="], timeout=8.0)
+    if run_err or rc != 0:
+        return 0, "Could not inspect opencode background service"
+    my_pid = os.getpid()
+    pids = []
+    for line in (out or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        if pid == my_pid:
+            continue
+        args = parts[1]
+        tokens = args.split()
+        # Match only `...opencode serve ... --service` (avoid matching shells/grep).
+        if not tokens:
+            continue
+        exe_name = Path(tokens[0]).name.lower()
+        if exe_name in ("opencode", "opencode.exe") and "serve" in tokens[1:] and "--service" in tokens[1:]:
+            pids.append(pid)
+    if not pids:
+        return 0, "No stale opencode service running"
+    if dry_run:
+        return len(pids), f"Would stop {len(pids)} stale opencode service process(es)"
+    stopped = 0
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            stopped += 1
+        except ProcessLookupError:
+            continue
+        except OSError:
+            continue
+    return stopped, f"Stopped {stopped} stale opencode service process(es) — restart opencode to apply new mode"
+
+
 __all__ = [
     "NATIVE_SHIM_MARKER",
     "build_sudoers_rule",
@@ -749,6 +839,7 @@ __all__ = [
     "launchd_unload",
     "resolve_bin",
     "restore_opencode",
+    "stop_opencode_service",
     "sudoers_contents",
     "write_proxy_env",
 ]

@@ -1,6 +1,6 @@
 # sethop Documentation
 
-Complete documentation for the openhop automated setup project (**sethop v1.9.0**).
+Complete documentation for the openhop automated setup project (**sethop v1.9.1**).
 
 ---
 
@@ -531,7 +531,7 @@ sethop uninstall --yes --purge
 
 ### Versioning
 
-- Package version: `sethop.__version__ = "1.9.0"` in `sethop/__init__.py`
+- Package version: `sethop.__version__ = "1.9.1"` in `sethop/__init__.py`
 - Release metadata: `release.json` (`schema: 1`, `version`, per-file SHA-256 `files`, pinned `upstream` openhop source and Windows exe metadata)
 - Pinned upstream: openhop source `e796fe9` (`https://openhop.cfd/download/openhop-source-e796fe9.zip`, SHA-256 `b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a`); Windows `openhop.exe` `4.1.4` (`https://openhop.cfd/download/openhop.exe`, SHA-256 `65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a`)
 - `scripts/generate_release.py` walks tracked files (`sethop/**/*.py`, `sethop/web/*.{html,css,js}`, `dashboard/dashboard.py`, `installers/toggle.*`, `installers/uninstall.*`), writes `release.json`, and updates installer pins
@@ -979,7 +979,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.9.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
+The generated file is headed `# Managed by sethop 1.9.1` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
 
 #### Rate Limits Persist / All Cloudflare `/64` Blocks Used Up
 
@@ -1396,7 +1396,7 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Logs | `%LOCALAPPDATA%\openhop\logs\` | `~/.local/share/opencode-unlimited/logs/` | `~/.local/share/opencode-unlimited/logs/` |
 | Services | Windows Services | systemd | launchd |
 
-### Advanced Features Reference (v1.1.0 – v1.9.0)
+### Advanced Features Reference (v1.1.0 – v1.9.1)
 
 #### State & Configuration Paths
 
@@ -1519,4 +1519,4 @@ sethop report --output sethop-report.zip --redact-ips partial
 
 ---
 
-*Last updated: December 2026 (sethop v1.9.0)*
+*Last updated: December 2026 (sethop v1.9.1)*

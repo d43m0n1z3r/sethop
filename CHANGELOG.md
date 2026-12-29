@@ -2,6 +2,15 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.9.1] - 2026-12-30
+
+### Fixed
+- **Stale background `opencode serve --service` after mode toggle (`sethop/core.py`, `sethop/cli.py`)**:
+  - Added cross-platform `stop_opencode_service()` (`SIGTERM` via `ps` on Linux/macOS, `taskkill` via `Get-CimInstance` on Windows) targeting only `opencode serve --service` daemons so interactive `opencode` sessions stay untouched.
+  - Invoked `stop_opencode_service()` on `unlimited` ↔ `account` toggles across Linux, macOS, and Windows so OpenCode never stays stuck on a stale `HTTP_PROXY`/`HTTPS_PROXY=http://127.0.0.1:40000` (causing `ECONNREFUSED: Unable to connect. Is the computer able to access the url?`) or `unshare` namespace.
+- **`_service_cmd()` missing `unit` argument (`sethop/cli.py`)**: fixed `_service_cmd()` to append the unit name (`argv.extend([verb, unit])`) so `systemctl --user` / `sudo systemctl` stop and restart calls actually target `opencode-unlimited-guard.service` and `opencode-unlimited-keeper.service`.
+- **Native daemon cleanup on `toggle account` (`sethop/cli.py`)**: always stops `sethop guard` and `sethop proxy` daemons in `toggle account` (for both WARP and rootless modes).
+
 ## [1.9.0] - 2026-12-29
 
 ### Added

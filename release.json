@@ -5,13 +5,13 @@
     "installers/toggle.sh": "7509c69ed9ad3083560a7a7680d856410d3626a3972f7c3ee7d6b79e39989357",
     "installers/uninstall.ps1": "f694e82c167f47303c7015f0e3518c9ae21c52bf3cc3a4f815ba1674044063a8",
     "installers/uninstall.sh": "394dee35054ff0095437a9ac7d8300424a6d51675b8521c922f80a87072b83f0",
-    "sethop/__init__.py": "4665ddb36157ce432b98705e733e518f6c045619792aebd57f9621368f4661d1",
+    "sethop/__init__.py": "d43d0e6db38b7398caa149d2f2601528ba6f3f2d2209a70dee8527415819d7a6",
     "sethop/__main__.py": "e4eb22f286b2e125848038290d01ae0e0e195ef33ff21bc43257d4ef3adf9eb3",
     "sethop/backends.py": "50b856ddb0a3ea1169523a4fc74fa0eda5c24993b54c1dda30685786a9930d09",
-    "sethop/cli.py": "7d95eb9d6c26dfa929fbc556fc6486ab7e5a39c2716722f9a09a5691737a8c3f",
+    "sethop/cli.py": "55bf4d24267139459c2b01bb30b8a0c498bee80ed1f8afc5df7118f199780349",
     "sethop/collector.py": "2fb25e5cd43893d290b2aa1a5d4fefacff9a66a88db0e7fb9f8c79e4b0464c1b",
     "sethop/config.py": "039c6faca28402a7ad46e789c19847e208649e722e455b762fc882e791f08b84",
-    "sethop/core.py": "6eb09fbcc4132a9b5cb5c48c31b6273c799a7d4f8cbe79295c3d8fbe30c28314",
+    "sethop/core.py": "6777374ebe1a4d2ba79aa1a073f90fe24c229a40e7285da3082698ae590651fb",
     "sethop/dashboard/__init__.py": "d95fea285fc8562c0ae55334b99282e240d58ff11cb01c9a3de07902f1fbafc9",
     "sethop/dashboard/agent.py": "fe80bf643cd9938d3a792193fab6b5342b62d0599c18548e81419d4f54f26afe",
     "sethop/dashboard/app.py": "9e88eda396c46de4fb56d27d0e8280d0755c43795ffdcc501b03abaa95bb9e1a",
@@ -61,5 +61,5 @@
       }
     }
   },
-  "version": "1.9.0"
+  "version": "1.9.1"
 }

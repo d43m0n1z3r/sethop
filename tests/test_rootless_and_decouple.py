@@ -228,6 +228,97 @@ weight = 2
             st = json.loads(buf2.getvalue())
             self.assertIn("running", st)
 
+    def test_service_cmd_includes_unit_and_toggle_stops_stale_opencode_service(self) -> None:
+        from unittest import mock
+        from sethop.core import stop_opencode_service
+
+        calls = []
+
+        def fake_runner(argv, timeout=30.0, env=None):
+            calls.append(list(argv))
+            if argv[0] == "ps":
+                return (
+                    0,
+                    "101 /home/u/.opencode/bin/opencode\n"
+                    "202 /home/u/.opencode/bin/opencode serve --service\n"
+                    "303 grep opencode serve --service\n",
+                    "",
+                    None,
+                )
+            return 0, "", "", None
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            paths = Paths.resolve(platform="linux", home=home, etc_dir=home / "etc", env={})
+            killed = []
+            with mock.patch("os.kill", side_effect=lambda pid, sig: killed.append((pid, sig))):
+                cnt, msg = stop_opencode_service(paths, runner=fake_runner)
+            self.assertEqual(cnt, 1)
+            self.assertEqual([p for p, _ in killed], [202])
+            self.assertIn("1 stale opencode service", msg)
+
+            # Windows path
+            win_paths = Paths.resolve(
+                platform="windows",
+                home=home,
+                env={"LOCALAPPDATA": str(home / "Local"), "APPDATA": str(home / "Roaming")},
+            )
+            win_calls = []
+
+            def fake_win_runner(argv, timeout=30.0, env=None):
+                win_calls.append(list(argv))
+                if argv[0] == "powershell":
+                    return 0, "444\n", "", None
+                return 0, "", "", None
+
+            wcnt, _ = stop_opencode_service(win_paths, runner=fake_win_runner)
+            self.assertEqual(wcnt, 1)
+            self.assertIn(["taskkill", "/PID", "444", "/F"], win_calls)
+
+            # _service_cmd appends unit argument
+            cli._service_cmd(
+                "stop",
+                True,
+                "opencode-unlimited-guard.service",
+                {},
+                fake_runner,
+                fake_runner,
+                privileged=False,
+            )
+            self.assertEqual(calls[-1], ["systemctl", "--user", "stop", "opencode-unlimited-guard.service"])
+            cli._service_cmd(
+                "stop",
+                False,
+                "opencode-unlimited-keeper.service",
+                {},
+                fake_runner,
+                fake_runner,
+                privileged=True,
+            )
+            self.assertEqual(calls[-1], ["systemctl", "stop", "opencode-unlimited-keeper.service"])
+
+            # toggle account in WARP mode invokes stop on guard, keeper, native daemons & stale opencode serve --service
+            t_calls = []
+            p_calls = []
+
+            def t_run(argv, timeout=30.0, env=None):
+                t_calls.append(list(argv))
+                if argv[0] == "ps":
+                    return 0, "555 /home/u/.opencode/bin/opencode serve --service\n", "", None
+                return 0, "", "", None
+
+            def p_run(argv, timeout=30.0, env=None):
+                p_calls.append(list(argv))
+                return 0, "", "", None
+
+            killed.clear()
+            with mock.patch("os.kill", side_effect=lambda pid, sig: killed.append((pid, sig))):
+                rc = cli.cmd_toggle(paths, "account", runner=t_run, priv_runner=p_run, env={"HOME": str(home)})
+            self.assertEqual(rc, 0)
+            self.assertIn(["systemctl", "--user", "stop", "opencode-unlimited-guard.service"], t_calls)
+            self.assertIn(["systemctl", "stop", "opencode-unlimited-keeper.service"], p_calls)
+            self.assertEqual([p for p, _ in killed], [555])
+
 
 if __name__ == "__main__":
     unittest.main()

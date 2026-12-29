@@ -87,7 +87,7 @@ $shareDir = "$env:LOCALAPPDATA\sethop"
 $openhopExe = "$shareDir\openhop.exe"
 $repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
 $openhopUrl = "https://openhop.cfd/download/openhop.exe"
-$SethopReleaseJsonSha256 = "a5242800586e878a8916beebbee82991631d66cf4831c72ac9ba7cb541614a1b"
+$SethopReleaseJsonSha256 = "159027fcf922ed0c5fe0b809665b17835b2e95dd47781239e8683c6ca9b15d8f"
 
 $isRootless = $Rootless -or ($Backend -eq "proxy")
 if ($isRootless -and -not $Backend) { $Backend = "proxy" }
