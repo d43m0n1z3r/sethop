@@ -2,6 +2,15 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.6.4] - 2026-12-29
+
+### Fixed
+- Cross-platform parity across Linux, macOS, and Windows:
+  - `sethop/heal.py`: added macOS `launchd` (`launchctl kickstart -k`) and Windows `openhop` / `warp-svc` (`sc start warp-svc`) monitoring and restart support in `HealPolicy` and `HealEngine`.
+  - `sethop/diagnostics.py`: added read-only macOS `pfctl -s info` and Windows `netsh advfirewall` checks, platform-aware `format_endpoint_command()`, and direct (no-`sudo`) `apply_endpoint_interactive()` on Windows.
+  - `sethop/dashboard/app.py`: enabled sudo password popup retry on both Linux and macOS (toggle, fix proxy, start/stop services, diagnostics), and added clear missing-`openhop.exe` / elevation hints on Windows.
+  - `sethop/install.py`: updated `_windows_cmd_launcher()` to prefer `py -3` and skip Microsoft Store `WindowsApps` Python aliases.
+
 ## [1.6.3] - 2026-12-29
 
 ### Added

@@ -62,9 +62,40 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(res_empty.status, "fail")
             self.assertEqual(res_empty.data["ipv4"]["state"], "empty")
 
-            # Non-Linux skipped cleanly.
+            # Non-Linux platforms run their native read-only firewall checks.
+            mac_paths = make_paths(Path(td), platform="macos")
+            mac_ok = check_firewall(
+                mac_paths,
+                runner=MockRunner(handler=lambda argv: (0, "Status: Enabled\n", "", None)),
+            )
+            self.assertEqual(mac_ok.status, "ok")
+            mac_denied = check_firewall(
+                mac_paths,
+                runner=MockRunner(handler=lambda argv: (1, "", "pfctl: /dev/pf: Permission denied\n", None)),
+            )
+            self.assertEqual(mac_denied.status, "warn")
+            self.assertEqual(mac_denied.data["pf"]["state"], "permission_denied")
+
             win_paths = make_paths(Path(td), platform="windows")
-            self.assertEqual(check_firewall(win_paths).status, "skip")
+            win_ok = check_firewall(
+                win_paths,
+                runner=MockRunner(
+                    handler=lambda argv: (
+                        0,
+                        "Domain Profile Settings:\nState ON\nPrivate Profile Settings:\nState ON\n",
+                        "",
+                        None,
+                    )
+                ),
+            )
+            self.assertEqual(win_ok.status, "ok")
+            win_warn = check_firewall(
+                win_paths,
+                runner=MockRunner(
+                    handler=lambda argv: (0, "State ON\nState OFF\n", "", None)
+                ),
+            )
+            self.assertEqual(win_warn.status, "warn")
 
     def test_dns_ipv6_leak_compares_direct_and_proxied_samples(self) -> None:
         def healthy_fetcher(proxy_url, via_proxy, timeout):
@@ -188,6 +219,21 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(
                 called,
                 [[str(sudo), str(warp), "tunnel", "endpoint", "set", "162.159.193.10:2408"]],
+            )
+
+            # Windows applies endpoint directly without sudo.
+            called.clear()
+            ok_win, _ = apply_endpoint_interactive(
+                "162.159.193.10:2408",
+                env={"PATH": str(fakebin)},
+                interactive_runner=fake_tty,
+                confirm_fn=lambda p: True,
+                platform="windows",
+            )
+            self.assertTrue(ok_win)
+            self.assertEqual(
+                called,
+                [[str(warp), "tunnel", "endpoint", "set", "162.159.193.10:2408"]],
             )
 
     def test_run_diagnostics_with_loopback_http_server(self) -> None:

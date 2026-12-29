@@ -129,6 +129,46 @@ class HealTests(unittest.TestCase):
         self.assertEqual(audits[0][1], "ok")
         self.assertEqual(notifies[0][0], "heal_recovered")
 
+    def test_macos_and_windows_service_heal_parity(self) -> None:
+        clock = FakeClock(200.0)
+        cfg = HealConfig(enabled=True, service_down_samples=1)
+
+        # macOS launchd restart
+        mac_policy = HealPolicy(cfg, clock=clock)
+        mac_decs = mac_policy.evaluate(
+            Snapshot(
+                platform="macos",
+                mode="unlimited",
+                proxy_open=True,
+                warp_status="connected",
+                services=[ServiceInfo("launchd", "launchd", "inactive", "plist not loaded")],
+            )
+        )
+        self.assertEqual([d.action for d in mac_decs], ["restart_launchd"])
+        mac_runner = MockRunner()
+        mac_engine = HealEngine(mac_policy, platform="macos", runner=mac_runner)
+        ok_mac, _ = mac_engine.execute_decision(mac_decs[0])
+        self.assertTrue(ok_mac)
+        self.assertEqual(mac_runner.calls[0][:3], ["launchctl", "kickstart", "-k"])
+
+        # Windows warp-svc restart
+        win_policy = HealPolicy(cfg, clock=clock)
+        win_decs = win_policy.evaluate(
+            Snapshot(
+                platform="windows",
+                mode="unlimited",
+                proxy_open=True,
+                warp_status="connected",
+                services=[ServiceInfo("warp-svc", "warp-svc", "inactive", "stopped")],
+            )
+        )
+        self.assertEqual([d.action for d in win_decs], ["restart_warp-svc"])
+        win_runner = MockRunner()
+        win_engine = HealEngine(win_policy, platform="windows", runner=win_runner)
+        ok_win, _ = win_engine.execute_decision(win_decs[0])
+        self.assertTrue(ok_win)
+        self.assertEqual(win_runner.calls[0], ["sc", "start", "warp-svc"])
+
     def test_is_ip_burnt_matches_exact_and_ipv6_prefix(self) -> None:
         burnt = ["2001:db8:abcd:0001::/64", "198.51.100.7"]
         self.assertTrue(is_ip_burnt("2001:db8:abcd:1::99", burnt))

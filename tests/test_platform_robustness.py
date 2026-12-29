@@ -106,6 +106,14 @@ class PlatformRobustnessTests(unittest.TestCase):
         proc = subprocess.run([shutil.which("bash") or "bash", "-n", str(INSTALLERS / "install.sh")], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_windows_cmd_launcher_skips_windowsapps_stub(self) -> None:
+        from sethop.install import _windows_cmd_launcher
+
+        cmd = _windows_cmd_launcher("-m sethop")
+        self.assertLess(cmd.index("where py"), cmd.index("where python"))
+        self.assertIn("WindowsApps", cmd)
+        self.assertIn("winget install", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

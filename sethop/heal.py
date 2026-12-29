@@ -20,6 +20,17 @@ EXACT_LINUX_RESTART_CMDS: Dict[str, Tuple[str, ...]] = {
     "keeper": ("sudo", "-n", "systemctl", "restart", "opencode-unlimited-keeper.service"),
 }
 
+MONITORED_SERVICES_BY_PLATFORM: Dict[str, Tuple[str, ...]] = {
+    "linux": ("guard", "keeper"),
+    "macos": ("launchd",),
+    "windows": ("openhop", "warp-svc"),
+}
+
+# All service keys monitored across supported platforms.
+ALL_MONITORED_SERVICE_KEYS = frozenset(
+    k for keys in MONITORED_SERVICES_BY_PLATFORM.values() for k in keys
+)
+
 
 @dataclass
 class HealConfig:
@@ -189,11 +200,12 @@ class HealPolicy:
         else:
             self._proxy_down_streak = 0
 
-        # Track service-down streaks.
+        # Track service-down streaks across Linux, macOS, and Windows.
+        monitored = MONITORED_SERVICES_BY_PLATFORM.get(snapshot.platform or "linux", ("guard", "keeper"))
         for svc in snapshot.services:
-            if svc.key in EXACT_LINUX_RESTART_CMDS and svc.state in ("inactive", "failed"):
+            if svc.key in monitored and svc.state in ("inactive", "failed"):
                 self._service_down_streaks[svc.key] = self._service_down_streaks.get(svc.key, 0) + 1
-            elif svc.key in EXACT_LINUX_RESTART_CMDS:
+            elif svc.key in monitored:
                 self._service_down_streaks[svc.key] = 0
 
         # Global safety gates (never act in account/no-warp/uninstalled mode or when disabled).
@@ -224,7 +236,7 @@ class HealPolicy:
                 f"proxy :{snapshot.proxy_port} closed for {self._proxy_down_streak} consecutive samples",
             )
 
-        for key in ("guard", "keeper"):
+        for key in monitored:
             streak = self._service_down_streaks.get(key, 0)
             if streak >= self.config.service_down_samples:
                 _maybe_add(
@@ -388,7 +400,10 @@ class HealEngine:
         self,
         policy: HealPolicy,
         *,
+        platform: str = "linux",
         warp_cli: Optional[Path] = None,
+        openhop_exe: Optional[Path] = None,
+        launchd_plist: Optional[Path] = None,
         proxy_port: int = 40000,
         runner: RunnerFn = run_cmd,
         audit_fn: Optional[Callable[[str, str, str], None]] = None,
@@ -396,7 +411,10 @@ class HealEngine:
         action_lock: Optional[threading.Lock] = None,
     ) -> None:
         self.policy = policy
+        self.platform = platform
         self.warp_cli = warp_cli
+        self.openhop_exe = openhop_exe
+        self.launchd_plist = launchd_plist
         self.proxy_port = proxy_port
         self.runner = runner
         self._audit = audit_fn
@@ -423,10 +441,9 @@ class HealEngine:
         try:
             if decision.action == "fix_proxy":
                 ok, detail = self._run_fix_proxy()
-            elif decision.action == "restart_guard":
-                ok, detail = self._run_restart("guard")
-            elif decision.action == "restart_keeper":
-                ok, detail = self._run_restart("keeper")
+            elif decision.action.startswith("restart_"):
+                unit_key = decision.action[len("restart_") :]
+                ok, detail = self._run_restart(unit_key)
             elif decision.action == "reconnect_warp":
                 ok, detail = self._run_reconnect()
             else:
@@ -469,11 +486,36 @@ class HealEngine:
         return True, "WARP reconnected"
 
     def _run_restart(self, unit_key: str) -> Tuple[bool, str]:
-        argv = EXACT_LINUX_RESTART_CMDS[unit_key]
+        if self.platform == "linux" and unit_key in EXACT_LINUX_RESTART_CMDS:
+            argv: List[str] = list(EXACT_LINUX_RESTART_CMDS[unit_key])
+        elif self.platform == "macos" and unit_key == "launchd":
+            import os as _os
+
+            uid = _os.getuid() if hasattr(_os, "getuid") else 0
+            argv = ["launchctl", "kickstart", "-k", f"gui/{uid}/opencode-unlimited"]
+        elif self.platform == "windows" and unit_key == "warp-svc":
+            argv = ["sc", "start", "warp-svc"]
+        elif self.platform == "windows" and unit_key == "openhop":
+            if not self.openhop_exe or not self.openhop_exe.exists():
+                return False, "openhop.exe not found"
+            import subprocess
+
+            try:
+                subprocess.Popen(
+                    [str(self.openhop_exe), "--tray"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return True, "openhop.exe relaunched"
+            except OSError as exc:
+                return False, f"openhop.exe relaunch failed: {exc}"
+        else:
+            return False, f"unsupported service restart {unit_key!r} on {self.platform}"
         try:
-            rc, out, err, run_err = self.runner(list(argv), timeout=15.0)
+            rc, out, err, run_err = self.runner(argv, timeout=15.0)
         except TypeError:
-            rc, out, err, run_err = self.runner(list(argv))
+            rc, out, err, run_err = self.runner(argv)
         if run_err or rc != 0:
             detail = run_err or (err.strip() or out.strip() or f"exit {rc}").splitlines()[0]
             return False, f"restart {unit_key} failed: {detail}"
@@ -481,7 +523,9 @@ class HealEngine:
 
 
 __all__ = [
+    "ALL_MONITORED_SERVICE_KEYS",
     "EXACT_LINUX_RESTART_CMDS",
+    "MONITORED_SERVICES_BY_PLATFORM",
     "HealConfig",
     "HealDecision",
     "HealEngine",

@@ -90,6 +90,53 @@ def check_firewall(
     timeout: float = 5.0,
 ) -> DiagnosticResult:
     """Inspect OUC_LEAKGUARD via exact allow-listed iptables/ip6tables -nL calls."""
+    if paths.platform == "macos":
+        rc, out, err, run_err = _call_runner(runner, ["pfctl", "-s", "info"], timeout)
+        if run_err:
+            return DiagnosticResult(name="firewall", status="skip", detail=f"pfctl unavailable: {run_err}")
+        combined = f"{out}\n{err}".lower()
+        if "permission denied" in combined or "operation not permitted" in combined:
+            return DiagnosticResult(
+                name="firewall",
+                status="warn",
+                detail="macOS pf status requires elevated privileges",
+                hint="Inspect manually with: sudo pfctl -s info",
+                data={"pf": {"state": "permission_denied"}},
+            )
+        if "status: enabled" in combined:
+            return DiagnosticResult(name="firewall", status="ok", detail="macOS pf firewall enabled", data={"pf": {"state": "enabled"}})
+        if "status: disabled" in combined:
+            return DiagnosticResult(name="firewall", status="warn", detail="macOS pf firewall disabled", data={"pf": {"state": "disabled"}})
+        return DiagnosticResult(name="firewall", status="skip", detail="macOS pf status unknown")
+
+    if paths.platform == "windows":
+        rc, out, err, run_err = _call_runner(
+            runner,
+            ["netsh", "advfirewall", "show", "allprofiles", "state"],
+            timeout,
+        )
+        if run_err:
+            return DiagnosticResult(name="firewall", status="skip", detail=f"netsh unavailable: {run_err}")
+        if rc != 0:
+            first = (err or out).strip().splitlines()[:1]
+            return DiagnosticResult(name="firewall", status="warn", detail=first[0] if first else f"netsh exit {rc}")
+        on_count = len(re.findall(r"\bstate\s+on\b", out, re.IGNORECASE))
+        off_count = len(re.findall(r"\bstate\s+off\b", out, re.IGNORECASE))
+        if on_count > 0 and off_count == 0:
+            return DiagnosticResult(
+                name="firewall",
+                status="ok",
+                detail=f"Windows Firewall active ({on_count} profile(s) ON)",
+                data={"windows_firewall": {"on": on_count, "off": off_count}},
+            )
+        return DiagnosticResult(
+            name="firewall",
+            status="warn",
+            detail=f"Windows Firewall profiles ON={on_count}, OFF={off_count}",
+            hint="Verify Windows Defender Firewall settings if leak protection is expected",
+            data={"windows_firewall": {"on": on_count, "off": off_count}},
+        )
+
     if paths.platform != "linux":
         return DiagnosticResult(
             name="firewall",
@@ -390,9 +437,11 @@ def split_endpoint(endpoint: str) -> Tuple[str, int]:
     return host, port
 
 
-def format_endpoint_command(endpoint: str) -> str:
+def format_endpoint_command(endpoint: str, platform: Optional[str] = None) -> str:
     """Return a copyable exact command to apply an endpoint manually."""
     split_endpoint(endpoint)  # validate before rendering
+    if platform == "windows":
+        return f"warp-cli.exe tunnel endpoint set {endpoint}"
     return f"sudo warp-cli tunnel endpoint set {endpoint}"
 
 
@@ -401,6 +450,7 @@ def benchmark_endpoints(
     samples: int = 3,
     timeout: float = 2.0,
     prober: Optional[Callable[[str, float], Optional[float]]] = None,
+    platform: Optional[str] = None,
 ) -> DiagnosticResult:
     """Read-only latency benchmark across WARP endpoint candidates."""
     ep_list = list(candidates) if candidates else list(DEFAULT_ENDPOINT_CANDIDATES)
@@ -453,7 +503,7 @@ def benchmark_endpoints(
         )
 
     best = reachable[0]
-    cmd = format_endpoint_command(best["endpoint"])
+    cmd = format_endpoint_command(best["endpoint"], platform=platform)
     return DiagnosticResult(
         name="endpoint_benchmark",
         status="ok",
@@ -473,11 +523,13 @@ def apply_endpoint_interactive(
     env: Optional[Mapping[str, str]] = None,
     interactive_runner: Callable[..., Tuple[Optional[int], str, str, Optional[str]]] = run_tty,
     confirm_fn: Optional[Callable[[str], bool]] = None,
+    platform: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Foreground CLI-only interactive endpoint application.
 
     Never invoked from TUI, watchdog, heal, or background refresh.
-    Uses interactive sudo (never passwordless sudoers allow-list).
+    Uses interactive sudo on POSIX (never passwordless sudoers allow-list) and
+    direct warp-cli invocation on Windows.
     """
     try:
         split_endpoint(endpoint)
@@ -487,8 +539,13 @@ def apply_endpoint_interactive(
     warp_bin = find_warp_cli(env)
     if not warp_bin:
         return False, "warp-cli not found"
-    sudo_bin = find_sudo(env)
-    prompt = f"Run `{sudo_bin} {warp_bin} tunnel endpoint set {endpoint}`? [y/N] "
+    plat = platform or ("windows" if __import__("os").name == "nt" else "linux")
+    if plat == "windows":
+        argv = [warp_bin, "tunnel", "endpoint", "set", endpoint]
+    else:
+        sudo_bin = find_sudo(env)
+        argv = [sudo_bin, warp_bin, "tunnel", "endpoint", "set", endpoint]
+    prompt = f"Run `{' '.join(argv)}`? [y/N] "
     if confirm_fn is not None:
         accepted = confirm_fn(prompt)
     else:
@@ -501,7 +558,7 @@ def apply_endpoint_interactive(
         return False, "cancelled by user"
 
     rc, _, err, run_err = interactive_runner(
-        [sudo_bin, warp_bin, "tunnel", "endpoint", "set", endpoint],
+        argv,
         timeout=60.0,
         env=env,
     )
@@ -548,6 +605,7 @@ def run_diagnostics(
                 samples=endpoint_samples,
                 timeout=min(timeout, 3.0),
                 prober=endpoint_prober,
+                platform=paths.platform,
             )
         )
 

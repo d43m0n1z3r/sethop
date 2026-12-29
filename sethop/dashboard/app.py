@@ -161,7 +161,10 @@ class Dashboard:
         self.heal_policy = HealPolicy(HealConfig.from_mapping(self.config.data.get("heal")))
         self.heal_engine = HealEngine(
             self.heal_policy,
+            platform=self.platform,
             warp_cli=self.collector.resolved_paths().warp_cli,
+            openhop_exe=self.collector.resolved_paths().openhop_exe,
+            launchd_plist=self.paths.launchd_plist,
             proxy_port=self.proxy_port,
             audit_fn=self.collector.record_heal_action,
             notify_fn=lambda ev, title, msg: self.notifier.enqueue(ev, title, msg),
@@ -268,6 +271,8 @@ class Dashboard:
         self.openhop_exe = resolved.openhop_exe
         self.launchd_plist = resolved.launchd_plist or self.paths.launchd_plist
         self.heal_engine.warp_cli = resolved.warp_cli
+        self.heal_engine.openhop_exe = resolved.openhop_exe
+        self.heal_engine.launchd_plist = self.launchd_plist
 
     def add_activity(self, level: str, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -831,7 +836,7 @@ class Dashboard:
                 self.set_status(f"Mode switched to {target}", "ok", 5.0)
             else:
                 reason = run_err or f"exit code {rc}"
-                if self.platform == "linux" and allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
+                if self.platform != "windows" and allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
                     self._prompt_sudo_retry(
                         f"Switch mode to {target} (toggle.sh)",
                         lambda: self._execute_toggle(target, allow_sudo_retry=False),
@@ -925,7 +930,7 @@ class Dashboard:
                 rc, out, err, run_err = warp_cmd(self.warp_cli, args, timeout=timeout, runner=self.collector.runner)
                 if rc == 0 and not run_err:
                     logs.append(f"{label}: ok")
-                elif self.platform == "linux" and allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
+                elif self.platform != "windows" and allow_sudo_retry and is_sudo_password_required(rc, out, err, run_err):
                     needs_pw = True
                     break
                 else:
@@ -1010,19 +1015,31 @@ class Dashboard:
                         logs.append(f"guard: failed ({detail_g})")
             elif self.platform == "macos":
                 ok_ld, msg = launchd_load(self.paths, runner=self.collector.runner)
-                logs.append(msg)
-                if not ok_ld:
+                if not ok_ld and allow_sudo_retry and is_sudo_password_required(1, "", msg, None):
+                    needs_pw = True
+                else:
+                    logs.append(msg)
+                    if not ok_ld:
+                        errors += 1
+            elif self.platform == "windows":
+                if self.openhop_exe and self.openhop_exe.exists():
+                    try:
+                        subprocess.Popen([str(self.openhop_exe), "--tray"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        logs.append(f"Launched {self.openhop_exe} --tray")
+                    except OSError as exc:
+                        errors += 1
+                        logs.append(str(exc))
+                else:
                     errors += 1
-            elif self.platform == "windows" and self.openhop_exe and self.openhop_exe.exists():
-                try:
-                    subprocess.Popen([str(self.openhop_exe), "--tray"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    logs.append(f"Launched {self.openhop_exe} --tray")
-                except OSError as exc:
-                    errors += 1
-                    logs.append(str(exc))
+                    logs.append("openhop.exe not found — run installers\\install.ps1 first")
             if needs_pw:
+                reason = (
+                    "sudo launchctl bootstrap opencode-unlimited.plist"
+                    if self.platform == "macos"
+                    else "sudo systemctl start opencode-unlimited-keeper.service"
+                )
                 self._prompt_sudo_retry(
-                    "sudo systemctl start opencode-unlimited-keeper.service",
+                    reason,
                     lambda: self.action_start_services(allow_sudo_retry=False),
                 )
                 return
@@ -1067,19 +1084,30 @@ class Dashboard:
                     logs.append(f"keeper: failed ({detail})")
             elif self.platform == "macos":
                 ok_ld, msg = launchd_unload(self.paths, runner=self.collector.runner)
-                logs.append(msg)
-                if not ok_ld:
-                    errors += 1
+                if not ok_ld and allow_sudo_retry and is_sudo_password_required(1, "", msg, None):
+                    needs_pw = True
+                else:
+                    logs.append(msg)
+                    if not ok_ld:
+                        errors += 1
             elif self.platform == "windows":
                 rc, _, err, run_err = self.collector.runner(["taskkill", "/F", "/IM", "openhop.exe"], timeout=10.0)
                 if rc != 0 or run_err:
                     errors += 1
-                    logs.append(run_err or err.strip() or f"exit {rc}")
+                    detail = run_err or err.strip() or f"exit {rc}"
+                    if "access is denied" in detail.lower():
+                        detail = f"{detail} (re-run sethop-dash as Administrator to stop an elevated process)"
+                    logs.append(detail)
                 else:
                     logs.append("openhop.exe stopped")
             if needs_pw:
+                reason = (
+                    "sudo launchctl bootout opencode-unlimited.plist"
+                    if self.platform == "macos"
+                    else "sudo systemctl stop opencode-unlimited-keeper.service"
+                )
                 self._prompt_sudo_retry(
-                    "sudo systemctl stop opencode-unlimited-keeper.service",
+                    reason,
                     lambda: self._execute_stop_services(allow_sudo_retry=False),
                 )
                 return
@@ -1124,8 +1152,8 @@ class Dashboard:
             )
             with self.lock:
                 self.diagnostics_data = data
-            # If firewall check needs sudo password, offer the reusable modal popup.
-            if allow_sudo_retry and self.platform == "linux":
+            # On POSIX (Linux/macOS), if firewall check needs sudo password, offer the modal popup.
+            if allow_sudo_retry and self.platform != "windows":
                 for check in data.get("checks", []):
                     if isinstance(check, dict) and check.get("name") == "firewall":
                         cdata = check.get("data") if isinstance(check.get("data"), dict) else {}

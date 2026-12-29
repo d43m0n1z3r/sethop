@@ -782,7 +782,7 @@ def cmd_diagnostics(
         if not sys.stdin.isatty():
             bad("--apply-endpoint requires an interactive foreground terminal")
             return 1
-        applied, msg = apply_endpoint_interactive(apply_endpoint, env=env_map)
+        applied, msg = apply_endpoint_interactive(apply_endpoint, env=env_map, platform=paths.platform)
         if applied:
             ok(msg)
             return 0

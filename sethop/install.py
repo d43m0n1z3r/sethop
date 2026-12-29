@@ -111,17 +111,19 @@ def _windows_cmd_launcher(module_args: str) -> str:
         "@echo off\r\n"
         "setlocal\r\n"
         'set "PYTHONPATH=%~dp0;%PYTHONPATH%"\r\n'
-        "where python >nul 2>&1\r\n"
-        "if %errorlevel% equ 0 (\r\n"
-        f"    python {module_args} %*\r\n"
-        "    exit /b %errorlevel%\r\n"
-        ")\r\n"
         "where py >nul 2>&1\r\n"
         "if %errorlevel% equ 0 (\r\n"
         f"    py -3 {module_args} %*\r\n"
         "    exit /b %errorlevel%\r\n"
         ")\r\n"
-        "echo Python 3 not found. Install Python 3 and re-run. >&2\r\n"
+        'for /f "delims=" %%P in (\'where python 2^>nul\') do (\r\n'
+        '    echo %%P | findstr /I /C:"WindowsApps" >nul\r\n'
+        "    if errorlevel 1 (\r\n"
+        f'        "%%P" {module_args} %*\r\n'
+        "        exit /b %errorlevel%\r\n"
+        "    )\r\n"
+        ")\r\n"
+        "echo Python 3 not found (Microsoft Store WindowsApps aliases are skipped). Install with winget install Python.Python.3.12 and re-run. >&2\r\n"
         "exit /b 1\r\n"
     )
 
