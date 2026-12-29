@@ -147,6 +147,22 @@ class Paths:
         return self.state_dir / "guard.json"
 
     @property
+    def proxy_env_file(self) -> Path:
+        return self.state_dir / "proxy.env"
+
+    @property
+    def proxy_daemon_file(self) -> Path:
+        return self.state_dir / "proxy.json"
+
+    @property
+    def proxy_log_file(self) -> Path:
+        return self.state_dir / "proxy.log"
+
+    @property
+    def sethop_opencode_backup(self) -> Path:
+        return self.state_dir / "opencode.bak"
+
+    @property
     def install_log_file(self) -> Path:
         return self.state_dir / "install.log"
 
@@ -239,6 +255,8 @@ class Paths:
 
     @property
     def opencode_shim(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir / "opencode.cmd"
         return self.bin_dir / "opencode"
 
     @property

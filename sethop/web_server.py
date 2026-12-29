@@ -40,6 +40,7 @@ from .collector import Collector, Snapshot
 from .config import ConfigResult, load_config
 from .core import launchd_load, launchd_unload
 from .diagnostics import run_diagnostics
+from .errors import SethopError, is_client_disconnect, translate_os_error
 from .heal import HealConfig, HealEngine, HealPolicy, run_verified_hop
 from .history import compute_stats
 from .metrics import parse_bind_address
@@ -56,15 +57,32 @@ from .router import (
 from .usage import UsageTracker
 from .util import (
     atomic_write_text,
+    is_pid_alive as _is_pid_alive,
     is_sudo_incorrect_password,
     is_sudo_password_required,
+    read_pid_state,
+    remove_pid_state,
     run_cmd,
     run_cmd_stdin,
+    spawn_detached_python,
+    write_pid_state,
 )
 
 DEFAULT_WEB_HOST = "127.0.0.1"
 DEFAULT_WEB_PORT = 9190
+MAX_POST_BODY_BYTES = 65536
 WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+class _ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        exc = __import__("sys").exc_info()[1]
+        if exc is not None and is_client_disconnect(exc):
+            return
+        super().handle_error(request, client_address)
 
 _STATIC_TYPES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -870,13 +888,39 @@ class WebDashboardServer:
         class Handler(http.server.BaseHTTPRequestHandler):
             def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
                 body = (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError as exc:
+                    if is_client_disconnect(exc):
+                        return
+                    raise
+
+            def _read_json_body(self) -> Tuple[Optional[Dict[str, Any]], Optional[Tuple[int, str, str]]]:
+                raw_len = self.headers.get("Content-Length")
+                if raw_len is None or not raw_len.strip():
+                    return {}, None
+                try:
+                    length = int(raw_len.strip())
+                except ValueError:
+                    return None, (400, "E_BAD_CONTENT_LENGTH", "invalid Content-Length header")
+                if length < 0:
+                    return None, (400, "E_BAD_CONTENT_LENGTH", "negative Content-Length header")
+                if length > MAX_POST_BODY_BYTES:
+                    return None, (413, "E_PAYLOAD_TOO_LARGE", f"request body exceeds {MAX_POST_BODY_BYTES} bytes")
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw.decode("utf-8")) if raw else {}
+                except (ValueError, UnicodeDecodeError):
+                    return None, (400, "E_INVALID_JSON", "invalid json")
+                if not isinstance(data, dict):
+                    return None, (400, "E_INVALID_JSON", "json body must be an object")
+                return data, None
 
             def _cookie_token(self) -> str:
                 raw_cookie = self.headers.get("Cookie", "")
@@ -912,6 +956,19 @@ class WebDashboardServer:
                 return parsed.netloc in allowed
 
             def do_GET(self) -> None:  # noqa: N802
+                try:
+                    self._handle_get()
+                except OSError as exc:
+                    if is_client_disconnect(exc):
+                        return
+                    self._send_json(500, {"ok": False, "code": "E_INTERNAL", "error": "internal server error"})
+                except (SethopError, ValueError) as exc:
+                    code = getattr(exc, "code", "E_VALIDATION")
+                    self._send_json(400, {"ok": False, "code": code, "error": str(exc)})
+                except Exception:
+                    self._send_json(500, {"ok": False, "code": "E_INTERNAL", "error": "internal server error"})
+
+            def _handle_get(self) -> None:
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
                 query = urllib.parse.parse_qs(parsed.query)
@@ -1022,25 +1079,35 @@ class WebDashboardServer:
                     self._send_json(404, {"ok": False, "error": "not found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                try:
+                    self._handle_post()
+                except OSError as exc:
+                    if is_client_disconnect(exc):
+                        return
+                    self._send_json(500, {"ok": False, "code": "E_INTERNAL", "error": "internal server error"})
+                except (SethopError, ValueError) as exc:
+                    code = getattr(exc, "code", "E_VALIDATION")
+                    self._send_json(400, {"ok": False, "code": code, "error": str(exc)})
+                except Exception:
+                    self._send_json(500, {"ok": False, "code": "E_INTERNAL", "error": "internal server error"})
+
+            def _handle_post(self) -> None:
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
                 query = urllib.parse.parse_qs(parsed.query)
                 if not self._same_origin_ok():
-                    self._send_json(403, {"ok": False, "error": "cross-origin request blocked"})
+                    self._send_json(403, {"ok": False, "code": "E_ORIGIN", "error": "cross-origin request blocked"})
                     return
                 if not self._authorized(query):
-                    self._send_json(401, {"ok": False, "error": "unauthorized"})
+                    self._send_json(401, {"ok": False, "code": "E_UNAUTHORIZED", "error": "unauthorized"})
                     return
 
-                length = min(65536, int(self.headers.get("Content-Length", "0") or 0))
-                raw = self.rfile.read(length) if length > 0 else b"{}"
-                try:
-                    data = json.loads(raw.decode("utf-8")) if raw else {}
-                    if not isinstance(data, dict):
-                        data = {}
-                except (ValueError, UnicodeDecodeError):
-                    self._send_json(400, {"ok": False, "error": "invalid json"})
+                data, body_err = self._read_json_body()
+                if body_err is not None:
+                    status_code, err_code, err_msg = body_err
+                    self._send_json(status_code, {"ok": False, "code": err_code, "error": err_msg})
                     return
+                assert data is not None
 
                 if path == "/api/action/sudo_auth":
                     pw = str(data.get("password", ""))
@@ -1070,7 +1137,10 @@ class WebDashboardServer:
     def start(self, background: bool = False) -> None:
         self._stop_event.clear()
         self.state.refresh_now(force_egress=True)
-        self._server = http.server.ThreadingHTTPServer((self.host, self.port), self._make_handler())
+        try:
+            self._server = _ReusableThreadingHTTPServer((self.host, self.port), self._make_handler())
+        except OSError as exc:
+            raise translate_os_error(exc, f"web dashboard bind {self.host}:{self.port}") from exc
 
         def _bg_refresh() -> None:
             while not self._stop_event.wait(self.state.refresh_interval):
@@ -1109,49 +1179,15 @@ class WebDashboardServer:
 
 
 def _write_web_state(paths: Paths, meta: Dict[str, Any]) -> None:
-    atomic_write_text(
-        paths.web_state_file,
-        json.dumps(meta, indent=2, sort_keys=True) + "\n",
-        mode=0o600 if os.name != "nt" else None,
-    )
+    write_pid_state(paths.web_state_file, meta)
 
 
 def _read_web_state(paths: Paths) -> Optional[Dict[str, Any]]:
-    if not paths.web_state_file.is_file():
-        return None
-    try:
-        data = json.loads(paths.web_state_file.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
+    return read_pid_state(paths.web_state_file)
 
 
 def _remove_web_state(paths: Paths, expected_pid: Optional[int] = None) -> None:
-    if expected_pid is not None:
-        cur = _read_web_state(paths)
-        if not cur or int(cur.get("pid") or 0) != expected_pid:
-            return
-    try:
-        paths.web_state_file.unlink()
-    except OSError:
-        pass
-
-
-def _is_pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        rc, out, _, err = run_cmd(["tasklist", "/FI", f"PID eq {pid}", "/NH"], timeout=5.0)
-        return not err and rc == 0 and str(pid) in out
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+    remove_pid_state(paths.web_state_file, expected_pid=expected_pid)
 
 
 def web_daemon_status(paths: Paths) -> Dict[str, Any]:
@@ -1235,51 +1271,22 @@ def start_web_daemon(
         existing["reused"] = True
         return 0, existing
 
-    import sys as _sys
-
-    argv: List[str] = [_sys.executable, "-m", "sethop", "web", "start", "--foreground", "--bind", bind_spec]
+    args: List[str] = ["-m", "sethop", "web", "start", "--foreground", "--bind", bind_spec]
     if config_path is not None:
-        argv.extend(["--config", str(config_path)])
+        args.extend(["--config", str(config_path)])
     if profile:
-        argv.extend(["--profile", profile])
+        args.extend(["--profile", profile])
     if refresh_interval is not None:
-        argv.extend(["--refresh", str(refresh_interval)])
+        args.extend(["--refresh", str(refresh_interval)])
     if theme:
-        argv.extend(["--theme", theme])
-
-    child_env = dict(os.environ)
-    pkg_root = str(Path(__file__).resolve().parent.parent)
-    existing_pypath = child_env.get("PYTHONPATH", "")
-    pypath_parts = [p for p in existing_pypath.split(os.pathsep) if p] if existing_pypath else []
-    if pkg_root not in pypath_parts:
-        pypath_parts.insert(0, pkg_root)
-    child_env["PYTHONPATH"] = os.pathsep.join(pypath_parts)
+        args.extend(["--theme", theme])
 
     log_path = paths.web_log_file
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_fh = log_path.open("ab")
-    kwargs: Dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": log_fh,
-        "stderr": log_fh,
-        "env": child_env,
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
-    else:
-        kwargs["start_new_session"] = True
+    pkg_root = Path(__file__).resolve().parent.parent
     try:
-        proc = subprocess.Popen(argv, **kwargs)
+        proc = spawn_detached_python(args, log_path, add_pkg_root=pkg_root)
     except OSError as exc:
-        log_fh.close()
         return 1, {"running": False, "error": str(exc)}
-    finally:
-        try:
-            log_fh.close()
-        except OSError:
-            pass
 
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:

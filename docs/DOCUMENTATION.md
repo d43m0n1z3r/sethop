@@ -1,6 +1,6 @@
 # sethop Documentation
 
-Complete documentation for the openhop automated setup project (**sethop v1.8.1**).
+Complete documentation for the openhop automated setup project (**sethop v1.9.0**).
 
 ---
 
@@ -531,7 +531,7 @@ sethop uninstall --yes --purge
 
 ### Versioning
 
-- Package version: `sethop.__version__ = "1.8.1"` in `sethop/__init__.py`
+- Package version: `sethop.__version__ = "1.9.0"` in `sethop/__init__.py`
 - Release metadata: `release.json` (`schema: 1`, `version`, per-file SHA-256 `files`, pinned `upstream` openhop source and Windows exe metadata)
 - Pinned upstream: openhop source `e796fe9` (`https://openhop.cfd/download/openhop-source-e796fe9.zip`, SHA-256 `b123023567491ebb9fa74600e011e851e31952d2b5959ac3cdd5cf170906b94a`); Windows `openhop.exe` `4.1.4` (`https://openhop.cfd/download/openhop.exe`, SHA-256 `65d78384ad92154ae5bc5ba219c13f4c1ccde3f765ec22577fadf3a7ea71a96a`)
 - `scripts/generate_release.py` walks tracked files (`sethop/**/*.py`, `sethop/web/*.{html,css,js}`, `dashboard/dashboard.py`, `installers/toggle.*`, `installers/uninstall.*`), writes `release.json`, and updates installer pins
@@ -979,7 +979,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.8.1` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
+The generated file is headed `# Managed by sethop 1.9.0` and contains only exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands — no `warp-cli *` wildcard. Its hash is recorded in the install manifest so uninstall can verify ownership; foreign sudoers files are left untouched. `sethop sudoers` (without `--write`) prints the rule to stdout, and `--dry-run` previews installation without writing.
 
 #### Rate Limits Persist / All Cloudflare `/64` Blocks Used Up
 
@@ -1396,7 +1396,7 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 | Logs | `%LOCALAPPDATA%\openhop\logs\` | `~/.local/share/opencode-unlimited/logs/` | `~/.local/share/opencode-unlimited/logs/` |
 | Services | Windows Services | systemd | launchd |
 
-### Advanced Features Reference (v1.1.0 – v1.8.1)
+### Advanced Features Reference (v1.1.0 – v1.9.0)
 
 #### State & Configuration Paths
 
@@ -1408,11 +1408,14 @@ Get-Content "$env:LOCALAPPDATA\openhop\logs\*.log" -Tail 50 -Wait
 
 #### Configuration & Profiles
 
-Sections supported in `config.toml`: `[ui]`, `[keys]`, `[collector]`, `[history]`, `[quota]`, `[heal]`, `[router]`, `[notifications]`, `[diagnostics]`, `[updates]`, and named `[profiles.<name>]`.
+Sections supported in `config.toml`: `[ui]`, `[keys]`, `[collector]`, `[history]`, `[quota]`, `[heal]`, `[router]`, `[proxy]`, `[pool]`, `[notifications]`, `[diagnostics]`, `[updates]`, and named `[profiles.<name>]`.
 Precedence: **CLI flags > environment variables > selected profile > config file > defaults**.
 
 ```toml
 [router]
+backend = "warp"           # "warp" | "proxy" | "pool"
+proxy_url = ""             # explicit single proxy URL when backend = "proxy"
+rootless = false           # auto-true for proxy or pool without WARP
 native_hop = true          # Use native Python hop engine instead of shell script
 verify_opencode = true     # Verify HTTPS reachability to opencode.ai via proxy
 auto_resume = true         # Clear drafts.sqlite and resume stuck OpenCode chats
@@ -1420,7 +1423,45 @@ connect_timeout = 18.0     # Fast 0.5s readiness polling timeout (seconds)
 poll_interval = 1.5        # Native guard log polling interval (seconds)
 cooldown_seconds = 45      # Normal gap between guard-triggered hops
 hunt_gap_seconds = 5       # Gap while hunting for an unburnt /64 prefix
+
+[proxy]
+enabled = false            # Local stdlib CONNECT failover proxy on listen_host:listen_port
+listen_host = "127.0.0.1"
+listen_port = 41987
+reverse_port = 0           # >0 enables loopback HTTP reverse-proxy for inline 429/403 retry
+reverse_upstream = "https://opencode.ai"
+retry_statuses = [429, 403]
+max_retries = 2
+max_body_bytes = 10485760
+
+[pool]
+strategy = "priority"      # "priority" | "round_robin" | "least_latency"
+health_interval = 30.0
+include_warp = true
+endpoints = ["warp"]       # ordered names matching [pool.nodes.<name>]
+
+# [pool.nodes.proxy1]
+# url = "socks5h://user:pass@127.0.0.1:1080"
+# weight = 1
 ```
+
+#### Rootless Mode, Pluggable Pool & Local Proxy
+
+- **Install without `sudo`, WARP, or `openhop.cfd`:**
+  - Linux/macOS: `./installers/install.sh --rootless --proxy http://127.0.0.1:1080`
+  - Windows: `.\installers\install.ps1 -Rootless -Proxy http://127.0.0.1:1080`
+  - Legacy upstream archives remain available via `--legacy-openhop` / `-LegacyOpenhop`.
+- **Commands:** `sethop proxy {start,stop,status} [--foreground] [--json]`, `sethop pool {list,test,switch,burn} [--name NAME] [--ip IP] [--json]`, `sethop hop --backend NAME`.
+- **TLS note:** Forward `CONNECT` (`:41987`) is an opaque end-to-end TLS tunnel (zero MITM) and provides connection-level failover only. Inline HTTP `429`/`403` transparent retry requires configuring a provider `baseURL` to the optional loopback HTTP reverse-proxy (`reverse_port > 0`).
+
+#### Cross-Platform Error Handling
+
+- **`sethop/errors.py`:** Unified `SethopError` hierarchy with `translate_os_error()` (POSIX `errno` and Windows `winerror` codes) and `is_client_disconnect()`.
+- **CLI:** `--json` emits `{"ok": false, "code": "...", "error": "...", "hint": "..."}`; human mode prints safe ASCII-fallback glyphs on legacy Windows codepages (`cp1252`). `KeyboardInterrupt` exits `130`; `BrokenPipeError` exits `0`. Set `SETHOP_DEBUG=1` to print unexpected tracebacks.
+- **Web & Metrics:** Backend enforces `64 KiB` POST body cap (`413`), strict `Content-Length`/JSON object validation (`400`), silent client-disconnect handling, and secret-free `500` envelopes. Frontend (`sethop/web/app.js`) uses `apiFetch()` with `12s` timeout, `401` handling, SSE disconnect warnings, and global `error`/`unhandledrejection` handlers.
+- **Collector:** Each probe future is isolated via `_safe_future()`, surfacing transient failures under additive `collector.probe_errors` without crashing `refresh()`.
+
+Prometheus `/metrics` also exposes additive backend/pool gauges: `sethop_backend_info{backend="...",rootless="0|1",shim="..."}`, `sethop_pool_endpoints_healthy`, and `sethop_pool_endpoints_total`.
 
 ```bash
 sethop config validate
@@ -1478,4 +1519,4 @@ sethop report --output sethop-report.zip --redact-ips partial
 
 ---
 
-*Last updated: December 2026 (sethop v1.8.1)*
+*Last updated: December 2026 (sethop v1.9.0)*

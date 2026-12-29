@@ -60,6 +60,7 @@ MANAGED_KINDS = {
     "dashboard-launcher",
     "toggle",
     "uninstall",
+    "opencode-shim",
 }
 DASHBOARD_KINDS = {"dashboard", "dashboard-launcher"}
 
@@ -80,7 +81,13 @@ def _is_managed_install_path(paths: Paths, path: Path) -> bool:
         paths.cli_launcher,
         paths.dashboard_launcher,
     }
-    return path in allowed
+    if path in allowed:
+        return True
+    if path == paths.opencode_shim:
+        from .core import is_lane_shim
+
+        return is_lane_shim(path)
+    return False
 
 
 def _release_path(source_dir: Path) -> Path:
@@ -137,6 +144,8 @@ def install_files(
     mode: str = "unlimited",
     skip_dashboard: bool = False,
     dry_run: bool = False,
+    backend: Optional[str] = None,
+    rootless: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Install release files from source_dir into paths and write the manifest.
 
@@ -275,6 +284,8 @@ def install_files(
         "version": release["version"],
         "platform": paths.platform,
         "mode": mode,
+        "backend": backend or previous.get("backend") or "warp",
+        "rootless": bool(rootless if rootless is not None else previous.get("rootless", False)),
         "installed_at": previous.get("installed_at") or utc_now(),
         "updated_at": utc_now(),
         "files": [],

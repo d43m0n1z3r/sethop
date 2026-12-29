@@ -2,6 +2,33 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.9.0] - 2026-12-29
+
+### Added
+- **Pluggable egress pool (`sethop/backends.py`) & local proxy daemon (`sethop/proxy.py`)**:
+  - Pure Python 3.9+ stdlib `http_connect()` (HTTP `CONNECT` + optional Basic auth) and RFC 1928/1929 `socks5_connect()` (no-auth, user/pass, IPv4, IPv6, and `socks5h://` remote DNS resolution).
+  - `WarpBackend`, `HttpProxyBackend`, `Socks5Backend`, and `BackendPool` with `priority`, `round_robin`, and `least_latency` selection, burnt IPv6 `/64` prefix tracking, and oldest-entry recycling.
+  - Local `LocalProxyServer` daemon (`127.0.0.1:41987`): forward `CONNECT` failover proxy (opaque end-to-end TLS, zero MITM) plus optional loopback HTTP reverse-proxy (`reverse_port > 0`) for transparent `429`/`403` buffered retries across pool backends and SSE pass-through streaming.
+  - New CLI commands: `sethop proxy [start|stop|status] [--foreground] [--json]`, `sethop pool [list|test|switch|burn] [--name NAME] [--ip IP] [--json]`, and `sethop hop --backend NAME`.
+  - New config schema sections: `[router]` (`backend`, `proxy_url`, `rootless`), `[proxy]`, and `[pool]` with TOML 1.0–valid `[pool.nodes.<name>]` sub-tables (Python 3.9/3.10 `toml_compat` safe), `SETHOP_BACKEND`/`SETHOP_PROXY_URL`/`SETHOP_ROOTLESS` env overrides, and `socks5://`/`socks5h://` credential redaction.
+- **Native-first lane shim & rootless zero-`sudo` mode**:
+  - Self-contained `sethop-lane` shims on POSIX (`~/.local/bin/opencode` reading `state_dir/proxy.env`) and Windows (`%LOCALAPPDATA%\sethop\opencode.cmd`), making `openhop.cfd` archives optional (`--legacy-openhop` / `-LegacyOpenhop`).
+  - Added `--rootless`, `--backend <warp|proxy|pool>`, and `--proxy <url>` flags (and PowerShell equivalents) to `installers/install.sh` and `installers/install.ps1`.
+  - Rootless `toggle` and `uninstall` execute zero privileged (`sudo`/`warp-cli`/`systemctl`/firewall) commands even on hosts with legacy `openhop` installs present; legacy backups retain SHA-256 tamper verification.
+- **Complete cross-platform error handling (`sethop/errors.py`)**:
+  - Structured `SethopError` hierarchy (`ConfigError`, `ValidationError`, `NetworkError`, `BindError`, `PermissionDeniedError`, `NotFoundError`, `OperationTimeoutError`), cross-platform POSIX `errno` + Windows `winerror` translation (`translate_os_error`), and `is_client_disconnect()` handling.
+  - `safe_print()` in `sethop/util.py` with ASCII glyph fallbacks for legacy Windows codepages (`cp1252`) and silent `BrokenPipeError` handling; `run_cmd*` catch `(OSError, ValueError, UnicodeError)`.
+  - Top-level CLI error boundary in `sethop/cli.py` (structured `--json` error envelopes, clean stderr + hints, `SETHOP_DEBUG=1` tracebacks, exit `130` on `KeyboardInterrupt`, exit `0` on `BrokenPipeError`) and POSIX `SIGPIPE` handling in `sethop/__main__.py`.
+  - Web backend (`sethop/web_server.py`) `_ReusableThreadingHTTPServer`, strict `Content-Length` / `64 KiB` body limit (`413`), malformed/non-object JSON rejection (`400`), client-disconnect suppression, bind error translation, and clean `500` envelopes without leaking secrets or tracebacks.
+  - Web frontend (`sethop/web/app.js`) centralized `apiFetch()` with `12s` `AbortController` timeout, `401` handling, SSE disconnect warnings, and global `error` / `unhandledrejection` handlers.
+  - Backend hardening: `_safe_future()` probe isolation + `collector.probe_errors` in `Snapshot`, `MetricsServer` / `LocalProxyServer` error boundaries and `400` invalid `Content-Length`, SOCKS5 IDNA/port validation, and resilient `NativeGuard.tick()`.
+
+### Changed
+- **Internal consolidation & additive observability**:
+  - Extracted shared PID/daemon helpers (`is_pid_alive`, `read_pid_state`, `write_pid_state`, `remove_pid_state`, `spawn_detached_python`) into `sethop/util.py` and replaced copies in `router.py` and `web_server.py`.
+  - Deduplicated `heal.is_ip_burnt()` to delegate to `router.is_burnt()`.
+  - Added additive `Snapshot.backend` metadata (`name`, `rootless`, `shim_kind`, `pool_healthy`, `pool_total`, `active_endpoint`, `proxy_daemon_running`), `HealPolicy` gating for non-WARP/rootless modes, Prometheus gauges (`sethop_backend_info`, `sethop_pool_endpoints_healthy`, `sethop_pool_endpoints_total`), and TUI/Web backend/rootless/pool badges.
+
 ## [1.8.1] - 2026-12-29
 
 ### Fixed

@@ -152,6 +152,14 @@ class Snapshot:
     writer_status: str = "owner"
     heal_actions_total: Dict[str, int] = field(default_factory=dict)
     reset_countdown: Dict[str, Any] = field(default_factory=dict)
+    backend: str = "warp"
+    rootless: bool = False
+    shim_kind: str = "none"
+    pool_healthy: int = 0
+    pool_total: int = 0
+    active_endpoint: str = ""
+    proxy_daemon_running: bool = False
+    probe_errors: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -195,6 +203,16 @@ class Snapshot:
                 "refresh_duration_ms": self.refresh_duration_ms,
                 "read_only": self.read_only,
                 "writer_status": self.writer_status,
+                "probe_errors": list(self.probe_errors),
+            },
+            "backend": {
+                "name": self.backend,
+                "rootless": self.rootless,
+                "shim_kind": self.shim_kind,
+                "pool_healthy": self.pool_healthy,
+                "pool_total": self.pool_total,
+                "active_endpoint": self.active_endpoint,
+                "proxy_daemon_running": self.proxy_daemon_running,
             },
         }
 
@@ -449,8 +467,20 @@ class Collector:
             resolved.opencode_log_dir,
         )
 
-        # Linux systemd units run concurrently too.
-        svc_specs = check_services_specs(self.paths.platform)
+        from .core import detect_shim_kind
+        from .proxy import proxy_daemon_status
+
+        backend_name = str(self.config.get("router", "backend", "warp") or "warp").lower()
+        include_warp = bool(self.config.get("pool", "include_warp", True))
+        rootless = bool(self.config.get("router", "rootless", False)) or (
+            backend_name == "proxy" or (backend_name == "pool" and not include_warp)
+        )
+        is_warp_backend = backend_name == "warp" and not rootless
+        shim_kind = detect_shim_kind(self.paths.opencode_shim)
+        proxy_daemon_running = bool(proxy_daemon_status(self.paths).get("running"))
+
+        # Linux systemd units run concurrently only for non-rootless WARP installs.
+        svc_specs = check_services_specs(self.paths.platform) if is_warp_backend else []
         fut_svc_list = []
         fut_services = None
         if svc_specs:
@@ -466,7 +496,7 @@ class Collector:
                         self.probe_timeout,
                     )
                 )
-        else:
+        elif is_warp_backend:
             fut_services = self._executor.submit(
                 check_services,
                 self.paths.platform,
@@ -476,7 +506,7 @@ class Collector:
             )
 
         fut_warp = None
-        if resolved.warp_cli and resolved.warp_cli.exists():
+        if is_warp_backend and resolved.warp_cli and resolved.warp_cli.exists():
             fut_warp = self._executor.submit(
                 warp_cmd,
                 resolved.warp_cli,
@@ -485,19 +515,66 @@ class Collector:
                 self.runner,
             )
 
-        proxy_ok: bool = fut_proxy.result()
-        mode, mode_detail = fut_mode.result()
-        guard_res: GuardStateResult = fut_guard.result()
-        log_res: LogScanResult = fut_logs.result()
-        services: List[ServiceInfo] = (
-            [f.result() for f in fut_svc_list]
-            if fut_svc_list
-            else (fut_services.result() if fut_services is not None else [])
+        def _safe_future(fut, default, label: str):
+            try:
+                return fut.result()
+            except Exception as exc:
+                probe_errors.append(f"{label}: {exc}")
+                return default
+
+        probe_errors: List[str] = []
+        proxy_ok: bool = bool(_safe_future(fut_proxy, False, "proxy_port"))
+        mode, mode_detail = _safe_future(fut_mode, ("unknown", "probe error"), "mode")
+        guard_res: GuardStateResult = _safe_future(fut_guard, GuardStateResult(), "guard_state")
+        log_res: LogScanResult = _safe_future(
+            fut_logs,
+            LogScanResult(log_file=None, events=[], total_hits=self.quota_hit_count, last_quota_hit=self.last_quota_hit, last_quota_ts=self.last_quota_ts, tail_lines=self.log_tail_lines),
+            "log_scan",
         )
+        if fut_svc_list:
+            services: List[ServiceInfo] = []
+            for idx, f in enumerate(fut_svc_list):
+                label, key, _, _ = svc_specs[idx]
+                services.append(
+                    _safe_future(f, ServiceInfo(label, key, "unknown", "probe error"), f"service:{key}")
+                )
+        else:
+            services = _safe_future(fut_services, [], "services") if fut_services is not None else []
+        if not is_warp_backend:
+            services = [
+                ServiceInfo(
+                    label="proxy",
+                    key="proxy",
+                    state="active" if (proxy_ok or proxy_daemon_running) else "inactive",
+                    note=f"{backend_name} (rootless)" if rootless else backend_name,
+                )
+            ]
+
+        pool_healthy = 0
+        pool_total = 0
+        active_endpoint = ""
+        if backend_name in ("proxy", "pool"):
+            ep_names = list(self.config.get("pool", "endpoints", []) or [])
+            if backend_name == "proxy":
+                pool_total = 1 if str(self.config.get("router", "proxy_url", "") or "").strip() else 0
+                pool_healthy = pool_total if proxy_ok else 0
+                active_endpoint = "proxy" if pool_total else ""
+            else:
+                pool_total = len(ep_names)
+                pool_healthy = pool_total if proxy_ok else 0
+                active_endpoint = str(ep_names[0]) if ep_names else ""
 
         # Process WARP status & cached settings
         warp_res: WarpStatusResult
-        if fut_warp is None:
+        if not is_warp_backend:
+            warp_res = WarpStatusResult(
+                "connected" if proxy_ok else "disconnected",
+                f"{backend_name} backend" + (" (rootless)" if rootless else ""),
+            )
+            warp_mode = backend_name
+            warp_protocol = "proxy"
+            self._cached_settings = None
+        elif fut_warp is None:
             warp_res = WarpStatusResult("not_installed", "warp-cli not found")
             warp_mode = ""
             warp_protocol = ""
@@ -680,6 +757,14 @@ class Collector:
                 writer_status=self.writer_status,
                 heal_actions_total=dict(self.heal_actions_total),
                 reset_countdown=reset_info,
+                backend=backend_name,
+                rootless=rootless,
+                shim_kind=shim_kind,
+                pool_healthy=pool_healthy,
+                pool_total=pool_total,
+                active_endpoint=active_endpoint,
+                proxy_daemon_running=proxy_daemon_running,
+                probe_errors=probe_errors,
             )
             self.last_snapshot = snap
 

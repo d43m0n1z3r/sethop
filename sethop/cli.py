@@ -6,21 +6,31 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import OPENHOP_VERSION, __version__
 from .config import load_config
+from .errors import (
+    SethopError,
+    format_exception_payload,
+    is_client_disconnect,
+    translate_os_error,
+)
 from .core import (
     default_user,
     detect_mode,
+    detect_shim_kind,
     ensure_lane_shim,
+    ensure_windows_shim,
     find_warp_cli,
     install_sudoers,
     launchd_load,
     launchd_unload,
     restore_opencode,
     sudoers_contents,
+    write_proxy_env,
 )
 from .diagnostics import apply_endpoint_interactive, run_diagnostics
 from .history import HistoryStore, compute_stats, load_state
@@ -113,17 +123,47 @@ def _openhop_present(paths: Paths) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _effective_router_mode(paths: Paths, env: Optional[Mapping[str, str]] = None) -> Tuple[str, bool, str]:
+    """Return (backend, rootless, proxy_url) from config + manifest + env."""
+    cfg = load_config(paths=paths, env=env)
+    manifest = load_manifest(paths)
+    backend = str(cfg.get("router", "backend", "warp") or "warp").lower()
+    if backend == "warp" and manifest.get("backend") in ("proxy", "pool") and not cfg.source_exists:
+        backend = str(manifest["backend"])
+    proxy_url = str(cfg.get("router", "proxy_url", "") or "").strip()
+    rootless_cfg = bool(cfg.get("router", "rootless", False))
+    manifest_rootless = bool(manifest.get("rootless", False))
+    include_warp = bool(cfg.get("pool", "include_warp", True))
+    rootless = rootless_cfg or manifest_rootless or (
+        backend == "proxy" or (backend == "pool" and not include_warp)
+    )
+    if not proxy_url:
+        if bool(cfg.get("proxy", "enabled", False)):
+            host = str(cfg.get("proxy", "listen_host", "127.0.0.1") or "127.0.0.1")
+            port = int(cfg.get("proxy", "listen_port", 41987) or 41987)
+            proxy_url = f"http://{host}:{port}"
+        else:
+            host = str(cfg.get("collector", "proxy_host", "127.0.0.1") or "127.0.0.1")
+            port = int(cfg.get("collector", "proxy_port", 40000) or 40000)
+            proxy_url = f"http://{host}:{port}"
+    return backend, rootless, proxy_url
+
+
 def status_data(paths: Paths) -> Dict[str, Any]:
     manifest = load_manifest(paths)
     mode, detail = detect_mode(paths)
     if paths.platform == "windows":
         mode, detail = _windows_status(paths)
+    backend, rootless, _ = _effective_router_mode(paths)
     upstream = manifest.get("upstream") or {}
     return {
         "sethop_version": __version__,
         "platform": paths.platform,
         "mode": mode,
         "mode_detail": detail,
+        "backend": backend,
+        "rootless": rootless,
+        "shim_kind": detect_shim_kind(paths.opencode_shim),
         "installed": bool(manifest.get("files")),
         "installed_version": manifest.get("version"),
         "openhop_version": upstream.get("openhop_version"),
@@ -146,6 +186,8 @@ def _windows_status(
     running = not run_err and rc == 0 and "openhop.exe" in out.lower()
     if running:
         return "unlimited", "openhop.exe running"
+    if paths.opencode_shim.exists():
+        return "unlimited", "native opencode.cmd shim"
     if paths.openhop_exe is not None:
         return "account", "openhop.exe present, not running"
     return "uninstalled", "openhop.exe not found"
@@ -228,15 +270,54 @@ def _toggle_unlimited_posix(
     env: Mapping[str, str],
     dry_run: bool,
 ) -> int:
+    backend, rootless, proxy_url = _effective_router_mode(paths, env)
+    cfg = load_config(paths=paths, env=env)
+    if rootless or backend in ("proxy", "pool"):
+        heading(
+            f"sethop · switching to unlimited mode ({backend}, rootless)",
+            f"Native lane shim -> {proxy_url}",
+        )
+        manifest = load_manifest(paths)
+        ok_shim, msg = ensure_lane_shim(
+            paths,
+            manifest,
+            dry_run=dry_run,
+            native=True,
+            proxy_url=proxy_url,
+        )
+        if not ok_shim:
+            bad(msg)
+            return 1
+        if not dry_run:
+            write_proxy_env(paths, proxy_url)
+            manifest["backend"] = backend
+            manifest["rootless"] = True
+            save_manifest(paths, manifest)
+        ok(msg)
+        if bool(cfg.get("proxy", "enabled", False)):
+            if dry_run:
+                say("Would start local sethop proxy daemon")
+            else:
+                from .proxy import start_proxy_daemon
+
+                rc, st = start_proxy_daemon(paths)
+                if rc == 0:
+                    ok(f"Local proxy daemon running (PID {st.get('pid')})")
+                else:
+                    warn(str(st.get("error") or "could not start local proxy daemon"))
+        heading("Unlimited mode active (rootless)", "Zero sudo — run opencode normally")
+        return 0
+
     heading("sethop · switching to unlimited mode", "WARP + lane shim + automatic rotation")
     if not find_warp_cli(env):
         bad("warp-cli not installed — run installers/install.sh first")
         return 1
     ok(f"warp-cli found ({find_warp_cli(env)})")
-    if not _openhop_present(paths):
-        bad("openhop not installed — run installers/install.sh first")
-        return 1
-    ok("openhop installation found")
+    use_legacy = _openhop_present(paths) and paths.zen_lane_script.is_file()
+    if use_legacy:
+        ok("openhop installation found")
+    else:
+        info("using native sethop lane shim (no openhop archive required)")
 
     if paths.platform == "linux" and not paths.sudoers_file.exists():
         from .util import run_cmd_attached
@@ -253,7 +334,13 @@ def _toggle_unlimited_posix(
             warn(msg)
 
     manifest = load_manifest(paths)
-    ok_shim, msg = ensure_lane_shim(paths, manifest, dry_run=dry_run)
+    ok_shim, msg = ensure_lane_shim(
+        paths,
+        manifest,
+        dry_run=dry_run,
+        native=not use_legacy,
+        proxy_url=proxy_url if not use_legacy else None,
+    )
     if ok_shim:
         if not dry_run:
             save_manifest(paths, manifest)
@@ -328,8 +415,22 @@ def _toggle_account_posix(
     env: Mapping[str, str],
     dry_run: bool,
 ) -> int:
+    backend, rootless, _ = _effective_router_mode(paths, env)
     heading("sethop · switching to account mode", "Direct connection — routing disabled")
-    if paths.platform == "macos":
+    if rootless or backend in ("proxy", "pool"):
+        if dry_run:
+            say("Would stop local sethop proxy / guard daemons (if running)")
+        else:
+            from .router import stop_guard_daemon
+
+            stop_guard_daemon(paths)
+            try:
+                from .proxy import stop_proxy_daemon
+
+                stop_proxy_daemon(paths)
+            except ImportError:
+                pass
+    elif paths.platform == "macos":
         if dry_run:
             say("Would unload launchd agent")
         else:
@@ -393,9 +494,21 @@ def _toggle_windows(
     env: Mapping[str, str],
     dry_run: bool,
 ) -> int:
-    # Windows openhop.exe is the tray app; toggle starts/stops it.
+    backend, rootless, proxy_url = _effective_router_mode(paths, env)
     exe = paths.openhop_exe
     if mode == "unlimited":
+        if rootless or backend in ("proxy", "pool") or exe is None:
+            heading(
+                f"sethop · switching to unlimited mode ({backend}, native shim)",
+                f"opencode.cmd -> {proxy_url}",
+            )
+            ok_shim, msg = ensure_windows_shim(paths, proxy_url=proxy_url, dry_run=dry_run)
+            if not ok_shim:
+                bad(msg)
+                return 1
+            ok(msg)
+            heading("Unlimited mode active", "Use OpenCode normally — proxy shim enabled")
+            return 0
         heading("sethop · switching to unlimited mode", "WARP + openhop + automatic rotation")
         if not find_warp_cli(env):
             # Keep parity with toggle.ps1: WARP must be installed.
@@ -425,17 +538,27 @@ def _toggle_windows(
     if mode == "account":
         heading("sethop · switching to account mode", "Direct connection — routing disabled")
         if dry_run:
-            say("Would stop openhop.exe")
+            if paths.opencode_shim.exists():
+                say(f"Would remove {paths.opencode_shim}")
+            if exe is not None:
+                say("Would stop openhop.exe")
         else:
-            rc, out, _, run_err = _call_runner(
-                runner, ["taskkill", "/IM", "openhop.exe", "/F"], env, timeout=15.0
-            )
-            if run_err:
-                warn(f"openhop could not be stopped: {run_err}")
-            elif rc == 0:
-                ok("openhop stopped")
-            else:
-                ok("openhop was not running")
+            if paths.opencode_shim.exists():
+                try:
+                    paths.opencode_shim.unlink()
+                    ok(f"Removed {paths.opencode_shim}")
+                except OSError as exc:
+                    warn(f"Could not remove {paths.opencode_shim}: {exc}")
+            if exe is not None:
+                rc, out, _, run_err = _call_runner(
+                    runner, ["taskkill", "/IM", "openhop.exe", "/F"], env, timeout=15.0
+                )
+                if run_err:
+                    warn(f"openhop could not be stopped: {run_err}")
+                elif rc == 0:
+                    ok("openhop stopped")
+                else:
+                    ok("openhop was not running")
         heading("Account mode active", "OpenCode now connects directly without routing")
         return 0
     bad(f"Invalid mode: {mode} (use 'unlimited', 'account', or 'status')")
@@ -510,6 +633,8 @@ def cmd_install_files(
     mode: str,
     skip_dashboard: bool,
     dry_run: bool,
+    backend: Optional[str] = None,
+    rootless: Optional[bool] = None,
 ) -> int:
     try:
         install_files(
@@ -518,6 +643,8 @@ def cmd_install_files(
             mode=mode,
             skip_dashboard=skip_dashboard,
             dry_run=dry_run,
+            backend=backend,
+            rootless=rootless,
         )
     except IntegrityError as exc:
         bad(f"Integrity check failed: {exc}")
@@ -907,15 +1034,27 @@ def cmd_hop(
     *,
     auto_resume: bool = True,
     verify_opencode: bool = True,
+    backend_name: Optional[str] = None,
     as_json: bool = False,
     config_path: Optional[Path] = None,
     profile: Optional[str] = None,
 ) -> int:
+    from .backends import BackendPool
     from .probes import resolve_runtime_paths
-    from .router import run_native_hop
+    from .router import BurntPool, run_native_hop
 
     cfg = load_config(paths=paths, config_path=config_path, profile=profile)
     resolved = resolve_runtime_paths(paths)
+    pool: Optional[BackendPool] = None
+    router_backend = str(cfg.get("router", "backend", "warp") or "warp").lower()
+    if router_backend in ("pool", "proxy") or backend_name:
+        burnt = BurntPool(paths.guard_state_file, reset_time_utc=str(cfg.get("quota", "reset_time_utc", "01:05")))
+        pool = BackendPool.from_config(
+            cfg,
+            burnt_checker=burnt.is_burnt,
+            burn_fn=burnt.burn,
+            recycle_fn=burnt.recycle_oldest,
+        )
     res = run_native_hop(
         paths=paths,
         warp_cli=resolved.warp_cli,
@@ -929,6 +1068,8 @@ def cmd_hop(
         verify_opencode=verify_opencode,
         auto_resume=auto_resume,
         reset_time_utc=str(cfg.get("quota", "reset_time_utc", "01:05")),
+        pool=pool,
+        backend_name=backend_name,
     )
     store = HistoryStore(
         path=paths.history_file,
@@ -966,6 +1107,123 @@ def cmd_hop(
     else:
         bad(f"Hop failed after {res.attempts} attempt(s): {res.error}")
     return 0 if res.ok else 1
+
+
+def cmd_proxy(
+    paths: Paths,
+    action: str = "status",
+    *,
+    foreground: bool = False,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    from .proxy import proxy_daemon_status, serve_proxy, start_proxy_daemon, stop_proxy_daemon
+
+    if action == "status":
+        st = proxy_daemon_status(paths)
+        if as_json:
+            print(json.dumps(st, indent=2, sort_keys=True))
+        elif st["running"]:
+            rev = f", reverse :{st['reverse_port']}" if st.get("reverse_port") else ""
+            ok(f"Local proxy running (PID {st['pid']}): {st['host']}:{st['port']}{rev}")
+        else:
+            muted("Local proxy daemon is not running")
+        return 0 if st["running"] else 1
+    if action == "stop":
+        rc, msg = stop_proxy_daemon(paths)
+        if as_json:
+            print(json.dumps({"ok": rc == 0, "message": msg}, sort_keys=True))
+        else:
+            ok(msg)
+        return rc
+    if foreground:
+        cfg = load_config(paths=paths, config_path=config_path, profile=profile)
+        try:
+            return serve_proxy(paths, cfg=cfg)
+        except OSError as exc:
+            err = translate_os_error(exc, "local proxy bind")
+            if as_json:
+                print(json.dumps(err.to_dict(), sort_keys=True))
+            else:
+                bad(err.message)
+                if err.hint:
+                    muted(f"hint: {err.hint}")
+            return err.exit_code
+    try:
+        rc, st = start_proxy_daemon(paths, config_path=config_path, profile=profile)
+    except (ValueError, OSError) as exc:
+        rc, st = 1, {"ok": False, "running": False, "error": str(exc)}
+    if as_json:
+        print(json.dumps(st, indent=2, sort_keys=True))
+    elif rc == 0:
+        ok(f"Local proxy running (PID {st['pid']}): {st.get('host')}:{st.get('port')}")
+        muted("Stop anytime with: sethop proxy stop")
+    else:
+        bad(str(st.get("error") or "failed to start local proxy daemon"))
+    return rc
+
+
+def cmd_pool(
+    paths: Paths,
+    action: str = "list",
+    *,
+    name: Optional[str] = None,
+    ip: Optional[str] = None,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+) -> int:
+    from .backends import BackendPool
+    from .router import BurntPool
+
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile)
+    burnt = BurntPool(paths.guard_state_file, reset_time_utc=str(cfg.get("quota", "reset_time_utc", "01:05")))
+    pool = BackendPool.from_config(
+        cfg,
+        burnt_checker=burnt.is_burnt,
+        burn_fn=burnt.burn,
+        recycle_fn=burnt.recycle_oldest,
+    )
+    if action == "test":
+        results = pool.probe_all(timeout=float(cfg.get("collector", "egress_timeout", 4.0)))
+        if as_json:
+            print(json.dumps({"strategy": pool.strategy, "endpoints": results}, indent=2, sort_keys=True))
+        else:
+            for item in results:
+                h = item["health"]
+                marker = ok if h["healthy"] else bad
+                lat = f"{h['latency_ms']}ms" if h.get("latency_ms") is not None else "n/a"
+                marker(f"{item['name']} ({item['kind']}): {h.get('egress_ip') or 'unreachable'} · {lat}")
+        return 0 if any(r["health"]["healthy"] for r in results) else 1
+    if action == "switch":
+        chosen = pool.switch_next(prefer_name=name)
+        if chosen is None:
+            bad("No endpoints configured")
+            return 1
+        data = {"ok": True, "active": chosen.name, "kind": chosen.kind}
+        if as_json:
+            print(json.dumps(data, indent=2, sort_keys=True))
+        else:
+            ok(f"Active endpoint: {chosen.name} ({chosen.kind})")
+        return 0
+    if action == "burn":
+        target_name = name or (pool.active().name if pool.active() else "")
+        key = pool.mark_burnt(target_name, egress_ip=ip or "")
+        data = {"ok": bool(key or target_name), "backend": target_name, "burnt_key": key}
+        if as_json:
+            print(json.dumps(data, indent=2, sort_keys=True))
+        else:
+            ok(f"Marked burnt: {key or target_name}")
+        return 0
+    summary = pool.summary()
+    if as_json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        heading(f"Egress pool ({summary['strategy']})", f"{summary['healthy']}/{summary['total']} healthy · active: {summary['active'] or 'none'}")
+        for ep in summary["endpoints"]:
+            muted(f"  {ep['name']} [{ep['kind']}] -> {ep['url']}")
+    return 0
 
 
 def cmd_guard(
@@ -1074,23 +1332,43 @@ def cmd_web(
         with Collector(paths=paths, config=cfg, acquire_lock=True) as collector:
             if collector.read_only:
                 warn(collector.writer_status)
-            return serve_web(
-                collector,
-                bind=bind,
-                refresh_interval=refresh_interval,
-                open_browser=open_browser,
-                on_started=lambda url: info(f"Web dashboard ready: {url}"),
-            )
+            try:
+                return serve_web(
+                    collector,
+                    bind=bind,
+                    refresh_interval=refresh_interval,
+                    open_browser=open_browser,
+                    on_started=lambda url: info(f"Web dashboard ready: {url}"),
+                )
+            except (ValueError, OSError, SethopError) as exc:
+                code, payload = format_exception_payload(exc)
+                if as_json:
+                    print(json.dumps(payload, sort_keys=True))
+                else:
+                    bad(str(payload.get("error") or exc))
+                    if payload.get("hint"):
+                        muted(f"hint: {payload['hint']}")
+                return code
 
-    rc, st = start_web_daemon(
-        paths,
-        bind=bind,
-        refresh_interval=refresh_interval,
-        open_browser=open_browser,
-        config_path=config_path,
-        profile=profile,
-        theme=theme,
-    )
+    try:
+        rc, st = start_web_daemon(
+            paths,
+            bind=bind,
+            refresh_interval=refresh_interval,
+            open_browser=open_browser,
+            config_path=config_path,
+            profile=profile,
+            theme=theme,
+        )
+    except (ValueError, OSError, SethopError) as exc:
+        code, payload = format_exception_payload(exc)
+        if as_json:
+            print(json.dumps(payload, sort_keys=True))
+        else:
+            bad(str(payload.get("error") or exc))
+            if payload.get("hint"):
+                muted(f"hint: {payload['hint']}")
+        return code
     if as_json:
         print(json.dumps(st, indent=2, sort_keys=True))
     elif rc == 0:
@@ -1240,6 +1518,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_install = sub.add_parser("install-files", help="install verified files from a source tree")
     p_install.add_argument("--source", required=True, type=Path)
     p_install.add_argument("--mode", default="unlimited")
+    p_install.add_argument("--backend", choices=["warp", "proxy", "pool"], default=None)
+    p_install.add_argument("--rootless", action="store_true", default=None)
     p_install.add_argument("--skip-dashboard", action="store_true")
     p_install.add_argument("--dry-run", action="store_true")
 
@@ -1331,9 +1611,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_hop = sub.add_parser("hop", help="rotate to a verified fresh egress IP using native fast hop")
     p_hop.add_argument("--no-resume", action="store_true", help="skip auto-resuming stuck OpenCode chats")
     p_hop.add_argument("--no-verify-opencode", action="store_true", help="skip opencode.ai HTTPS readiness check")
+    p_hop.add_argument("--backend", default=None, metavar="NAME", help="target backend name from [pool]")
     p_hop.add_argument("--config", type=Path, default=None)
     p_hop.add_argument("--profile", default=None)
     p_hop.add_argument("--json", action="store_true")
+
+    p_proxy = sub.add_parser("proxy", help="manage the local stdlib CONNECT failover & reverse-retry proxy")
+    p_proxy.add_argument("proxy_action", nargs="?", choices=["start", "stop", "status"], default="status")
+    p_proxy.add_argument("--foreground", action="store_true", help="run in foreground instead of detaching")
+    p_proxy.add_argument("--config", type=Path, default=None)
+    p_proxy.add_argument("--profile", default=None)
+    p_proxy.add_argument("--json", action="store_true")
+
+    p_pool = sub.add_parser("pool", help="inspect, test, switch, or burn egress pool endpoints")
+    p_pool.add_argument("pool_action", nargs="?", choices=["list", "test", "switch", "burn"], default="list")
+    p_pool.add_argument("--name", default=None, help="endpoint name for switch/burn")
+    p_pool.add_argument("--ip", default=None, help="IP/prefix to mark burnt")
+    p_pool.add_argument("--config", type=Path, default=None)
+    p_pool.add_argument("--profile", default=None)
+    p_pool.add_argument("--json", action="store_true")
 
     p_guard = sub.add_parser("guard", help="manage the fast native Python quota guard daemon")
     p_guard.add_argument("guard_action", nargs="?", choices=["start", "stop", "status"], default="status")
@@ -1348,7 +1644,32 @@ def _paths_from_args(args) -> Paths:
     return Paths.resolve(config_path=getattr(args, "config", None))
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _wants_json(argv: Optional[Sequence[str]]) -> bool:
+    tokens = sys.argv[1:] if argv is None else list(argv)
+    return "--json" in tokens
+
+
+def _emit_cli_error(exc: BaseException, *, as_json: bool) -> int:
+    if is_client_disconnect(exc):
+        return 0
+    exit_code, payload = format_exception_payload(exc)
+    if as_json:
+        try:
+            print(json.dumps(payload, sort_keys=True))
+        except BrokenPipeError:
+            return 0
+    elif isinstance(exc, KeyboardInterrupt):
+        warn("Interrupted")
+    else:
+        bad(str(payload.get("error") or exc))
+        if payload.get("hint"):
+            muted(f"hint: {payload['hint']}")
+        if os.environ.get("SETHOP_DEBUG") == "1" and not isinstance(exc, (SethopError, ValueError)):
+            traceback.print_exc(file=sys.stderr)
+    return exit_code
+
+
+def _dispatch(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -1413,6 +1734,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             mode=args.mode,
             skip_dashboard=args.skip_dashboard,
             dry_run=args.dry_run,
+            backend=args.backend,
+            rootless=args.rootless,
         )
     if args.command == "sudoers":
         return cmd_sudoers(
@@ -1509,6 +1832,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _paths_from_args(args),
             auto_resume=not args.no_resume,
             verify_opencode=not args.no_verify_opencode,
+            backend_name=args.backend,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "proxy":
+        return cmd_proxy(
+            _paths_from_args(args),
+            action=args.proxy_action,
+            foreground=args.foreground,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "pool":
+        return cmd_pool(
+            _paths_from_args(args),
+            action=args.pool_action,
+            name=args.name,
+            ip=args.ip,
             as_json=args.json,
             config_path=args.config,
             profile=args.profile,
@@ -1524,6 +1867,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
     parser.error(f"unknown command: {args.command}")
     return 2
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    as_json = _wants_json(argv)
+    try:
+        return _dispatch(argv)
+    except SystemExit:
+        raise
+    except KeyboardInterrupt as exc:
+        return _emit_cli_error(exc, as_json=as_json)
+    except BrokenPipeError:
+        return 0
+    except BaseException as exc:
+        if isinstance(exc, (GeneratorExit,)):
+            raise
+        return _emit_cli_error(exc, as_json=as_json)
 
 
 __all__ = ["build_parser", "main"]

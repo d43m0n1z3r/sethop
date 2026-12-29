@@ -10,6 +10,40 @@
   let lastPayload = null;
   let confirmCallback = null;
   let sse = null;
+  let sseFailures = 0;
+  let authBlocked = false;
+
+  const setBanner = (message, level = "info") => {
+    const textEl = $("#status-text");
+    const bannerEl = $("#status-banner");
+    if (textEl) textEl.textContent = message;
+    if (bannerEl) bannerEl.className = `status-banner level-${level}`;
+  };
+
+  const apiFetch = async (url, options = {}, timeoutMs = 12000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { cache: "no-store", ...options, signal: controller.signal });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        authBlocked = true;
+        if (sse) { sse.close(); sse = null; }
+        const syncEl = $("#sync-state");
+        if (syncEl) {
+          syncEl.textContent = "unauthorized";
+          syncEl.className = "sync-state is-paused";
+        }
+        setBanner("Unauthorized — open the tokenized URL from 'sethop web url' or run 'sethop web --open'.", "warn");
+      }
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      const msg = err && err.name === "AbortError" ? "request timed out" : `server unreachable (${err})`;
+      return { ok: false, status: 0, data: { error: msg } };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const esc = (s) =>
     String(s ?? "")
@@ -88,9 +122,13 @@
     const proxy = snap.proxy || {};
     const tel = snap.telemetry || {};
     const col = snap.collector || {};
+    const backend = snap.backend || {};
 
     $("#foot-version").textContent = `v${payload.sethop_version || "—"}`;
-    $("#platform-chip").textContent = snap.platform || "—";
+    const backendSuffix = backend.name && backend.name !== "warp"
+      ? ` · ${backend.name}${backend.rootless ? " (rootless)" : ""}${backend.pool_total > 0 ? ` ${backend.pool_healthy}/${backend.pool_total}` : ""}`
+      : "";
+    $("#platform-chip").textContent = `${snap.platform || "—"}${backendSuffix}`;
     $("#header-clock").textContent = new Date().toLocaleTimeString();
 
     const modePill = $("#mode-pill");
@@ -272,10 +310,12 @@
   };
 
   const loadStats = async () => {
-    try {
-      const res = await fetch("/api/stats", { cache: "no-store" });
-      if (!res.ok) return;
-      const st = await res.json();
+    const r = await apiFetch("/api/stats");
+    if (!r.ok || !r.data) {
+      if (r.status !== 401) setBanner(`Stats error: ${(r.data && r.data.error) || `HTTP ${r.status}`}`, "warn");
+      return;
+    }
+    const st = r.data;
       const hops = st.hops || {};
       const qh = st.quota_hits || {};
       const bb = st.burnt_blocks || {};
@@ -299,7 +339,6 @@
         const pct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 2;
         return `<div class="bar-col" title="-${23 - i}h: ${val} hits"><span class="bar-fill ${val === 0 ? "is-zero" : ""}" style="height:${pct}%"></span></div>`;
       }).join("");
-    } catch { /* ignore transient error */ }
   };
 
   const fmtCompact = (n) => {
@@ -313,10 +352,12 @@
   const loadUsage = async () => {
     const sel = $("#usage-days-select");
     const days = sel ? sel.value : "7";
-    try {
-      const res = await fetch(`/api/usage?days=${encodeURIComponent(days)}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
+    const r = await apiFetch(`/api/usage?days=${encodeURIComponent(days)}`);
+    if (!r.ok || !r.data) {
+      if (r.status !== 401) setBanner(`Usage error: ${(r.data && r.data.error) || `HTTP ${r.status}`}`, "warn");
+      return;
+    }
+    const data = r.data;
       const oc = data.opencode || {};
       const win = oc.window || {};
       const today = oc.today || {};
@@ -361,56 +402,49 @@
             `).join("")
           : '<p class="empty-note">no model usage data yet</p>';
       }
-    } catch { /* ignore transient error */ }
   };
 
   const loadLogs = async () => {
     const q = encodeURIComponent($("#log-search").value || "");
-    try {
-      const res = await fetch(`/api/logs?tab=${activeLogTab}&q=${q}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      $("#log-match-count").textContent = `${data.match_count || 0} lines`;
-      const viewer = $("#log-viewer");
-      if (activeLogTab === "opencode") {
-        viewer.textContent = (data.lines || []).join("\n") || "(no matching log lines)";
-      } else {
-        viewer.textContent = (data.entries || [])
-          .map((e) => `${e.timestamp}  ${e.level.padEnd(5)}  ${e.message}`)
-          .join("\n") || "(no activity events)";
-      }
-      if (followTail) viewer.scrollTop = viewer.scrollHeight;
-    } catch { /* ignore */ }
+    const r = await apiFetch(`/api/logs?tab=${activeLogTab}&q=${q}`);
+    if (!r.ok || !r.data) {
+      if (r.status !== 401) setBanner(`Log fetch error: ${(r.data && r.data.error) || `HTTP ${r.status}`}`, "warn");
+      return;
+    }
+    const data = r.data;
+    $("#log-match-count").textContent = `${data.match_count || 0} lines`;
+    const viewer = $("#log-viewer");
+    if (activeLogTab === "opencode") {
+      viewer.textContent = (data.lines || []).join("\n") || "(no matching log lines)";
+    } else {
+      viewer.textContent = (data.entries || [])
+        .map((e) => `${e.timestamp}  ${e.level.padEnd(5)}  ${e.message}`)
+        .join("\n") || "(no activity events)";
+    }
+    if (followTail) viewer.scrollTop = viewer.scrollHeight;
   };
 
   const postAction = async (name, body = {}) => {
-    try {
-      const res = await fetch(`/api/action/${encodeURIComponent(name)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok && data.error) {
-        $("#status-text").textContent = data.error;
-        $("#status-banner").className = "status-banner level-error";
-      }
-      if (name === "diagnostics") setView("diagnostics");
-      if (name === "shutdown" && res.ok) {
-        if (sse) {
-          sse.close();
-          sse = null;
-        }
-        $("#sync-state").textContent = "stopped";
-        $("#sync-state").className = "sync-state is-paused";
-        $("#status-text").textContent = "Web server stopped — you may close this tab.";
-        $("#status-banner").className = "status-banner level-warn";
-      }
-      return data;
-    } catch (err) {
-      $("#status-text").textContent = `request failed: ${err}`;
-      return { ok: false };
+    const r = await apiFetch(`/api/action/${encodeURIComponent(name)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = r.data || {};
+    if (!r.ok && r.status !== 401) {
+      setBanner(data.error || `action '${name}' failed (HTTP ${r.status})`, "error");
     }
+    if (name === "diagnostics") setView("diagnostics");
+    if (name === "shutdown" && r.ok) {
+      if (sse) {
+        sse.close();
+        sse = null;
+      }
+      $("#sync-state").textContent = "stopped";
+      $("#sync-state").className = "sync-state is-paused";
+      setBanner("Web server stopped — you may close this tab.", "warn");
+    }
+    return data;
   };
 
   const openConfirm = (text, fn) => {
@@ -426,18 +460,34 @@
   };
 
   const connectStream = () => {
+    if (authBlocked) return;
     if (sse) sse.close();
     sse = new EventSource("/api/stream");
     sse.addEventListener("snapshot", (ev) => {
+      sseFailures = 0;
       try {
         renderSnapshot(JSON.parse(ev.data));
-      } catch { /* ignore bad frame */ }
+      } catch {
+        setBanner("Received malformed live update frame", "warn");
+      }
     });
     sse.onerror = () => {
+      sseFailures += 1;
       $("#sync-state").textContent = "reconnecting";
       $("#sync-state").className = "sync-state is-paused";
+      if (sseFailures >= 2) {
+        setBanner("Live stream disconnected — retrying...", "warn");
+      }
     };
   };
+
+  window.addEventListener("error", (ev) => {
+    setBanner(`UI error: ${ev.message || "unexpected error"}`, "error");
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    const reason = ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason || "unhandled promise error");
+    setBanner(`UI error: ${reason}`, "error");
+  });
 
   // Wire events
   $$(".tab-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
@@ -517,21 +567,13 @@
   });
 
   // Initial fetch + live SSE stream
-  fetch("/api/snapshot", { cache: "no-store" })
-    .then((r) => {
-      if (r.status === 401) {
-        $("#sync-state").textContent = "unauthorized";
-        $("#sync-state").className = "sync-state is-paused";
-        $("#status-text").textContent = "Unauthorized — open the tokenized URL from 'sethop web url' or run 'sethop web --open'.";
-        $("#status-banner").className = "status-banner level-warn";
-        return { unauthorized: true };
-      }
-      return r.ok ? r.json() : null;
-    })
-    .then((data) => {
-      if (data && data.unauthorized) return;
-      if (data) renderSnapshot(data);
-      connectStream();
-    })
-    .catch(() => connectStream());
+  apiFetch("/api/snapshot").then((r) => {
+    if (r.status === 401) return;
+    if (r.ok && r.data) {
+      renderSnapshot(r.data);
+    } else if (!r.ok) {
+      setBanner((r.data && r.data.error) || `Initial load failed (HTTP ${r.status})`, "warn");
+    }
+    connectStream();
+  });
 })();

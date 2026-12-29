@@ -14,6 +14,11 @@
 param(
     [switch]$Account,
     [switch]$NoWarp,
+    [switch]$Rootless,
+    [ValidateSet("", "warp", "proxy", "pool")]
+    [string]$Backend = "",
+    [string]$Proxy = "",
+    [switch]$LegacyOpenhop,
     [switch]$SkipDashboard,
     [string]$OpenhopSha256 = "",
     [switch]$AllowUnverifiedOpenhop,
@@ -32,6 +37,10 @@ Usage:
 Options:
   -Account                 Install without routing (paid OpenCode accounts)
   -NoWarp                  Skip WARP and openhop routing setup
+  -Rootless                Install native opencode.cmd shim without Admin, WARP, or openhop.exe
+  -Backend <name>          Select router backend: warp, proxy, or pool
+  -Proxy <url>             Default proxy URL for native shim (e.g. http://127.0.0.1:1080)
+  -LegacyOpenhop           Download and install legacy openhop.exe
   -SkipDashboard           Do not install the dashboard launcher alias (sethop-dash)
   -OpenhopSha256 <hex>     Override the pinned openhop.exe SHA-256
   -AllowUnverifiedOpenhop  Explicitly skip openhop.exe hash verification
@@ -78,9 +87,11 @@ $shareDir = "$env:LOCALAPPDATA\sethop"
 $openhopExe = "$shareDir\openhop.exe"
 $repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
 $openhopUrl = "https://openhop.cfd/download/openhop.exe"
-$SethopReleaseJsonSha256 = "92522dc47fd092378f3a129d77c9d40515dcf0a670010911e1002cad86b4f7b8"
+$SethopReleaseJsonSha256 = "a5242800586e878a8916beebbee82991631d66cf4831c72ac9ba7cb541614a1b"
 
-$skipRouting = $Account -or $NoWarp
+$isRootless = $Rootless -or ($Backend -eq "proxy")
+if ($isRootless -and -not $Backend) { $Backend = "proxy" }
+$skipRouting = $Account -or $NoWarp -or $isRootless
 $modeLabel = if ($Account) { "account" } elseif ($NoWarp) { "no-warp" } else { "unlimited" }
 
 # ---------------------------------------------------------------- helpers
@@ -210,6 +221,8 @@ function Get-ReleaseSource {
 
 function Install-SethopFiles([hashtable]$Source) {
     $sethopArgs = @("install-files", "--source", $Source.Dir, "--mode", $modeLabel)
+    if ($Backend) { $sethopArgs += @("--backend", $Backend) }
+    if ($isRootless) { $sethopArgs += "--rootless" }
     if ($SkipDashboard) { $sethopArgs += "--skip-dashboard" }
     $rc = Invoke-SethopModule $Source.Dir $sethopArgs
     if ($Source.Temp -and (Test-Path $Source.Temp)) {
@@ -278,13 +291,25 @@ Write-Ok "Python: $($script:Py.Exe)"
 $source = Get-ReleaseSource
 Write-Ok "Release metadata: sethop $($source.Version)"
 
-# ---------------------------------------------------------------- account / no-warp path
+# ---------------------------------------------------------------- account / no-warp / rootless path
 if ($skipRouting) {
-    Write-Step "2/2" "Installing sethop (no routing)"
-    Write-Muted "Routing skipped ($modeLabel mode) — user-local only, no Administrator required"
-    Install-SethopFiles $source
-    Register-SethopUninstallEntry $source.Version $shareDir
-    Write-Box "Setup complete  ·  $modeLabel mode" "Switch later with: toggle.ps1 unlimited"
+    if ($isRootless) {
+        Write-Step "2/2" "Installing sethop (rootless native shim)"
+        Write-Muted "Rootless mode ($Backend) — skipping Admin, WARP, and openhop.exe"
+        Install-SethopFiles $source
+        Register-SethopUninstallEntry $source.Version $shareDir
+        $env:SETHOP_BACKEND = $Backend
+        $env:SETHOP_ROOTLESS = "1"
+        if ($Proxy) { $env:SETHOP_PROXY_URL = $Proxy }
+        Invoke-SethopModule $shareDir @("toggle", "unlimited") | Out-Null
+        Write-Box "Setup complete  ·  rootless mode" "No Admin required — run sethop to monitor"
+    } else {
+        Write-Step "2/2" "Installing sethop (no routing)"
+        Write-Muted "Routing skipped ($modeLabel mode) — user-local only, no Administrator required"
+        Install-SethopFiles $source
+        Register-SethopUninstallEntry $source.Version $shareDir
+        Write-Box "Setup complete  ·  $modeLabel mode" "Switch later with: toggle.ps1 unlimited"
+    }
     exit 0
 }
 

@@ -181,16 +181,20 @@ class HealPolicy:
         ts = self._clock() if now is None else now
         decisions: List[HealDecision] = []
 
-        # Track flapping window whenever status flips between connected/disconnected.
+        is_warp = getattr(snapshot, "backend", "warp") == "warp"
+        is_rootless = bool(getattr(snapshot, "rootless", False))
+
+        # Track flapping window whenever status flips between connected/disconnected (WARP only).
         cur_warp = snapshot.warp_status
         if (
-            self._last_warp_status is not None
+            is_warp
+            and self._last_warp_status is not None
             and self._last_warp_status != cur_warp
             and {self._last_warp_status, cur_warp} <= {"connected", "disconnected", "connecting"}
             and cur_warp in ("connected", "disconnected")
         ):
             self._flap_events.append(ts)
-        self._last_warp_status = cur_warp
+        self._last_warp_status = cur_warp if is_warp else None
         flap_cutoff = ts - self.config.flap_window_seconds
         while self._flap_events and self._flap_events[0] < flap_cutoff:
             self._flap_events.popleft()
@@ -201,9 +205,10 @@ class HealPolicy:
         else:
             self._proxy_down_streak = 0
 
-        # Track MASQUE / proxy-mode drift while connected in unlimited mode.
+        # Track MASQUE / proxy-mode drift while connected in unlimited mode (WARP only).
         drifted = (
-            snapshot.mode == "unlimited"
+            is_warp
+            and snapshot.mode == "unlimited"
             and snapshot.warp_status == "connected"
             and (
                 (bool(snapshot.warp_mode) and snapshot.warp_mode.lower() != "proxy")
@@ -215,8 +220,8 @@ class HealPolicy:
         else:
             self._drift_streak = 0
 
-        # Track service-down streaks across Linux, macOS, and Windows.
-        monitored = MONITORED_SERVICES_BY_PLATFORM.get(snapshot.platform or "linux", ("guard", "keeper"))
+        # Track service-down streaks across Linux, macOS, and Windows (skip in rootless mode).
+        monitored = () if is_rootless else MONITORED_SERVICES_BY_PLATFORM.get(snapshot.platform or "linux", ("guard", "keeper"))
         for svc in snapshot.services:
             if svc.key in monitored and svc.state in ("inactive", "failed"):
                 self._service_down_streaks[svc.key] = self._service_down_streaks.get(svc.key, 0) + 1
@@ -244,13 +249,13 @@ class HealPolicy:
             else:
                 decisions.append(HealDecision(rule, action, reason))
 
-        if self._proxy_down_streak >= self.config.proxy_down_samples:
+        if self._proxy_down_streak >= self.config.proxy_down_samples and is_warp and not is_rootless:
             _maybe_add(
                 "proxy_down",
                 "fix_proxy",
                 f"proxy :{snapshot.proxy_port} closed for {self._proxy_down_streak} consecutive samples",
             )
-        elif self._drift_streak >= self.config.proxy_down_samples:
+        elif self._drift_streak >= self.config.proxy_down_samples and is_warp and not is_rootless:
             _maybe_add(
                 "masque_drift",
                 "fix_proxy",
@@ -266,7 +271,7 @@ class HealPolicy:
                     f"{key} inactive/failed for {streak} consecutive samples",
                 )
 
-        if len(self._flap_events) >= self.config.flap_threshold:
+        if is_warp and not is_rootless and len(self._flap_events) >= self.config.flap_threshold:
             _maybe_add(
                 "warp_flap",
                 "reconnect_warp",
@@ -280,29 +285,9 @@ def is_ip_burnt(ip_str: str, burnt_entries: Sequence[str]) -> bool:
     """Return True if ip_str matches any exact burnt IP or CIDR prefix (e.g. /64)."""
     if not ip_str or not burnt_entries:
         return False
-    try:
-        target = ipaddress.ip_address(ip_str.strip())
-    except ValueError:
-        return ip_str.strip() in {b.strip() for b in burnt_entries}
-    for entry in burnt_entries:
-        raw = entry.strip()
-        if not raw:
-            continue
-        if "/" in raw:
-            try:
-                net = ipaddress.ip_network(raw, strict=False)
-                if target in net:
-                    return True
-            except ValueError:
-                continue
-        else:
-            try:
-                if target == ipaddress.ip_address(raw):
-                    return True
-            except ValueError:
-                if raw == ip_str.strip():
-                    return True
-    return False
+    from .router import is_burnt
+
+    return is_burnt({"blacklist": list(burnt_entries), "burnt_until": None}, ip_str)
 
 
 @dataclass

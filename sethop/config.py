@@ -15,6 +15,8 @@ from .toml_compat import TOMLDecodeError, load_file
 
 VALID_THEMES = ("dark", "light", "high-contrast", "mono")
 VALID_REDACT_MODES = ("none", "partial", "full")
+VALID_ROUTER_BACKENDS = ("warp", "proxy", "pool")
+VALID_POOL_STRATEGIES = ("priority", "round_robin", "least_latency")
 VALID_NOTIFY_EVENTS = (
     "quota_hit",
     "hop_failed",
@@ -95,6 +97,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "skip_while_paused": True,
     },
     "router": {
+        "backend": "warp",
+        "proxy_url": "",
+        "rootless": False,
         "native_hop": True,
         "verify_opencode": True,
         "auto_resume": True,
@@ -102,6 +107,23 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "poll_interval": 1.5,
         "cooldown_seconds": 45,
         "hunt_gap_seconds": 5,
+    },
+    "proxy": {
+        "enabled": False,
+        "listen_host": "127.0.0.1",
+        "listen_port": 41987,
+        "reverse_port": 0,
+        "reverse_upstream": "https://opencode.ai",
+        "retry_statuses": [429, 403],
+        "max_retries": 2,
+        "max_body_bytes": 10485760,
+    },
+    "pool": {
+        "strategy": "priority",
+        "health_interval": 30.0,
+        "include_warp": True,
+        "endpoints": ["warp"],
+        "nodes": {},
     },
     "notifications": {
         "enabled": False,
@@ -169,8 +191,11 @@ def deep_merge(base: Dict[str, Any], override: Mapping[str, Any]) -> Dict[str, A
     return merged
 
 
+_PROXY_URL_PREFIXES = ("http://", "https://", "socks5://", "socks5h://")
+
+
 def _redact_url(value: str) -> str:
-    if not (value.startswith("http://") or value.startswith("https://")):
+    if not value.startswith(_PROXY_URL_PREFIXES):
         return value
     try:
         parsed = urlsplit(value)
@@ -194,7 +219,7 @@ def redact_value(key: str, value: Any) -> Any:
         if isinstance(value, str) and not value:
             return ""
         return "<redacted>"
-    if isinstance(value, str) and (value.startswith("http://") or value.startswith("https://")):
+    if isinstance(value, str) and value.startswith(_PROXY_URL_PREFIXES):
         return _redact_url(value)
     if isinstance(value, dict):
         return redact_mapping(value)
@@ -283,6 +308,16 @@ def _apply_env_overrides(
             warnings.append(f"invalid SETHOP_NOTIFY_ENABLED={env['SETHOP_NOTIFY_ENABLED']!r}; ignored")
     if env.get("SETHOP_RELEASE_BASE"):
         data["updates"]["release_base_url"] = env["SETHOP_RELEASE_BASE"].strip()
+    if env.get("SETHOP_BACKEND"):
+        data["router"]["backend"] = env["SETHOP_BACKEND"].strip().lower()
+    if "SETHOP_PROXY_URL" in env and env["SETHOP_PROXY_URL"].strip():
+        data["router"]["proxy_url"] = env["SETHOP_PROXY_URL"].strip()
+    if "SETHOP_ROOTLESS" in env:
+        b = _coerce_bool_env(env["SETHOP_ROOTLESS"])
+        if b is not None:
+            data["router"]["rootless"] = b
+        else:
+            warnings.append(f"invalid SETHOP_ROOTLESS={env['SETHOP_ROOTLESS']!r}; ignored")
 
 
 def _apply_cli_overrides(data: Dict[str, Any], cli_overrides: Optional[Mapping[str, Any]]) -> None:
@@ -425,6 +460,31 @@ def _validate_section_types(
     check_bool("heal", "skip_while_paused")
 
     # router
+    check_str("router", "backend")
+    if data["router"]["backend"] not in VALID_ROUTER_BACKENDS:
+        errors.append(
+            _fmt_err(
+                source,
+                "router",
+                "backend",
+                f"must be one of {', '.join(VALID_ROUTER_BACKENDS)}",
+                raw_lines,
+            )
+        )
+        data["router"]["backend"] = DEFAULT_CONFIG["router"]["backend"]
+    check_str("router", "proxy_url")
+    if data["router"]["proxy_url"] and not data["router"]["proxy_url"].startswith(_PROXY_URL_PREFIXES):
+        errors.append(
+            _fmt_err(
+                source,
+                "router",
+                "proxy_url",
+                "must start with http://, https://, socks5://, or socks5h://",
+                raw_lines,
+            )
+        )
+        data["router"]["proxy_url"] = ""
+    check_bool("router", "rootless")
     check_bool("router", "native_hop")
     check_bool("router", "verify_opencode")
     check_bool("router", "auto_resume")
@@ -432,6 +492,76 @@ def _validate_section_types(
     check_num_range("router", "poll_interval", 0.5, 30.0)
     check_num_range("router", "cooldown_seconds", 5, 600, integer=True)
     check_num_range("router", "hunt_gap_seconds", 1, 120, integer=True)
+
+    # proxy
+    check_bool("proxy", "enabled")
+    check_str("proxy", "listen_host")
+    check_num_range("proxy", "listen_port", 0, 65535, integer=True)
+    check_num_range("proxy", "reverse_port", 0, 65535, integer=True)
+    check_str("proxy", "reverse_upstream")
+    if data["proxy"]["reverse_upstream"] and not (
+        data["proxy"]["reverse_upstream"].startswith("http://")
+        or data["proxy"]["reverse_upstream"].startswith("https://")
+    ):
+        errors.append(
+            _fmt_err(source, "proxy", "reverse_upstream", "must start with http:// or https://", raw_lines)
+        )
+        data["proxy"]["reverse_upstream"] = DEFAULT_CONFIG["proxy"]["reverse_upstream"]
+    rs = data["proxy"]["retry_statuses"]
+    if not isinstance(rs, list) or not all(_is_int(s) and 100 <= s <= 599 for s in rs):
+        errors.append(
+            _fmt_err(source, "proxy", "retry_statuses", "expected array of HTTP status integers", raw_lines)
+        )
+        data["proxy"]["retry_statuses"] = list(DEFAULT_CONFIG["proxy"]["retry_statuses"])
+    check_num_range("proxy", "max_retries", 0, 10, integer=True)
+    check_num_range("proxy", "max_body_bytes", 1024, 128 * 1024 * 1024, integer=True)
+
+    # pool
+    check_str("pool", "strategy")
+    if data["pool"]["strategy"] not in VALID_POOL_STRATEGIES:
+        errors.append(
+            _fmt_err(
+                source,
+                "pool",
+                "strategy",
+                f"must be one of {', '.join(VALID_POOL_STRATEGIES)}",
+                raw_lines,
+            )
+        )
+        data["pool"]["strategy"] = DEFAULT_CONFIG["pool"]["strategy"]
+    check_num_range("pool", "health_interval", 5.0, 3600.0)
+    check_bool("pool", "include_warp")
+    eps = data["pool"]["endpoints"]
+    if not isinstance(eps, list) or not all(isinstance(x, str) and x.strip() for x in eps):
+        errors.append(_fmt_err(source, "pool", "endpoints", "expected array of endpoint names", raw_lines))
+        data["pool"]["endpoints"] = list(DEFAULT_CONFIG["pool"]["endpoints"])
+    ep_tables = data["pool"].get("nodes")
+    if not isinstance(ep_tables, dict):
+        errors.append(_fmt_err(source, "pool", "nodes", "expected table", raw_lines))
+        data["pool"]["nodes"] = {}
+    else:
+        for ep_name, ep_cfg in list(ep_tables.items()):
+            if not isinstance(ep_cfg, dict):
+                errors.append(
+                    _fmt_err(source, "pool", f"nodes.{ep_name}", "expected table", raw_lines)
+                )
+                continue
+            ep_url = ep_cfg.get("url", "")
+            if not isinstance(ep_url, str) or (ep_url and not ep_url.startswith(_PROXY_URL_PREFIXES)):
+                errors.append(
+                    _fmt_err(
+                        source,
+                        "pool",
+                        f"nodes.{ep_name}.url",
+                        "must start with http://, https://, socks5://, or socks5h://",
+                        raw_lines,
+                    )
+                )
+            weight = ep_cfg.get("weight", 1)
+            if not _is_int(weight) or weight < 1:
+                errors.append(
+                    _fmt_err(source, "pool", f"nodes.{ep_name}.weight", "expected integer >= 1", raw_lines)
+                )
 
     # notifications
     check_bool("notifications", "enabled")
@@ -495,7 +625,10 @@ def _warn_unknown_keys(
         if key == "keys":
             continue  # validated in _validate_section_types
         known_keys = set(DEFAULT_CONFIG[key].keys())
-        for sub_key in val:
+        for sub_key, sub_val in val.items():
+            if key == "pool" and sub_key == "nodes" and isinstance(sub_val, Mapping):
+                # Allow [pool.nodes.<name>] sub-tables.
+                continue
             if sub_key not in known_keys:
                 warnings.append(f"{source} [{prefix}{key}].{sub_key}: unknown key (ignored)")
 
@@ -583,7 +716,9 @@ __all__ = [
     "DEFAULT_QUOTA_PATTERNS",
     "KNOWN_SECTIONS",
     "VALID_NOTIFY_EVENTS",
+    "VALID_POOL_STRATEGIES",
     "VALID_REDACT_MODES",
+    "VALID_ROUTER_BACKENDS",
     "VALID_THEMES",
     "deep_merge",
     "default_config",

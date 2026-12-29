@@ -1,6 +1,6 @@
 # sethop
 
-Automated installer for openhop on Windows, Linux, and macOS. Current release: **sethop 1.8.1**.
+Automated installer for openhop on Windows, Linux, and macOS. Current release: **sethop 1.9.0**.
 
 **This is a wrapper script** around the official openhop project from [openhop.cfd](https://openhop.cfd).
 openhop is an independent, unofficial project that works around OpenCode's free-tier limit.
@@ -595,7 +595,7 @@ sudo visudo -cf /etc/sudoers.d/opencode-unlimited
 systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
-The generated file starts with `# Managed by sethop 1.8.1` and records its hash in the install manifest so uninstall can verify ownership. `sethop sudoers` without `--write` prints the rule; `--dry-run` previews installation without writing.
+The generated file starts with `# Managed by sethop 1.9.0` and records its hash in the install manifest so uninstall can verify ownership. `sethop sudoers` without `--write` prints the rule; `--dry-run` previews installation without writing.
 
 **Rate limits persist / `/64` blocks used up:**
 - *When to use:* `sethop` shows many burnt blocks (e.g., `Rotations 25 (23 burnt)`).

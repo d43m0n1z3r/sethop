@@ -169,9 +169,28 @@ def _is_our_sudoers(path: Path, manifest: Dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _stop_services(ctx: _Ctx) -> None:
+def _is_rootless_install(manifest: Dict[str, Any]) -> bool:
+    if bool(manifest.get("rootless")):
+        return True
+    backend = str(manifest.get("backend") or "").lower()
+    return backend in ("proxy", "pool") and not bool(manifest.get("sudoers"))
+
+
+def _stop_services(ctx: _Ctx, *, rootless: bool = False) -> None:
     paths = ctx.paths
     if paths.platform == "linux":
+        if rootless:
+            # Rootless mode never installed privileged system units or iptables chains.
+            if paths.guard_unit_file.exists():
+                systemctl = find_systemctl(ctx.env)
+                if systemctl:
+                    ctx.step("stop and disable guard user service")
+                    if not ctx.dry_run:
+                        ctx.run([systemctl, "--user", "disable", "--now", UPSTREAM_GUARD_UNIT])
+                ctx.step(f"remove {paths.guard_unit_file}")
+                if not ctx.dry_run:
+                    _remove_file(paths.guard_unit_file)
+            return
         systemctl = find_systemctl(ctx.env)
         if systemctl:
             ctx.step("stop and disable guard user service")
@@ -219,9 +238,14 @@ def _stop_services(ctx: _Ctx) -> None:
             if not ctx.dry_run:
                 _remove_file(plist)
     elif paths.platform == "windows":
-        ctx.step("stop openhop.exe")
-        if not ctx.dry_run:
-            ctx.run(["taskkill", "/IM", "openhop.exe", "/F"], timeout=15.0)
+        if paths.opencode_shim.exists():
+            ctx.step(f"remove {paths.opencode_shim}")
+            if not ctx.dry_run:
+                _remove_file(paths.opencode_shim)
+        if paths.openhop_exe is not None:
+            ctx.step("stop openhop.exe")
+            if not ctx.dry_run:
+                ctx.run(["taskkill", "/IM", "openhop.exe", "/F"], timeout=15.0)
 
 
 def _remove_firewall_rules(ctx: _Ctx) -> None:
@@ -442,9 +466,23 @@ def _cleanup_upstream(ctx: _Ctx, manifest: Dict[str, Any]) -> None:
         elif not keep_config and not ctx.dry_run:
             _remove_empty_dir(data_dir)
 
+    # Also clean up sethop native backup & proxy.env after restore.
+    if not keep_config:
+        for native_state in (paths.proxy_env_file,):
+            if native_state.exists():
+                ctx.step(f"remove {native_state}")
+                if not ctx.dry_run:
+                    _remove_file(native_state)
+        if paths.sethop_opencode_backup.exists() and (
+            ctx.opencode_restored or not _is_lane_shim_safe(paths.opencode_shim)
+        ):
+            ctx.step(f"remove backup {paths.sethop_opencode_backup}")
+            if not ctx.dry_run:
+                _remove_file(paths.sethop_opencode_backup)
+
     # System flag left by upstream installer on VPS/SSH machines.
     flag = paths.vps_flag
-    if flag.exists():
+    if flag.exists() and not bool(manifest.get("_rootless")):
         ctx.step(f"remove {flag}")
         if not ctx.dry_run:
             ctx.run(["rm", "-f", str(flag)], privileged=True)
@@ -619,13 +657,16 @@ def uninstall(
             bad("Aborting uninstall before making changes — fix or restore the backup first")
             return 1
 
-    _stop_services(ctx)
+    rootless = _is_rootless_install(manifest)
+    _stop_services(ctx, rootless=rootless)
 
-    _remove_sudoers(ctx, manifest)
+    if not rootless:
+        _remove_sudoers(ctx, manifest)
 
     manifest_copy = dict(manifest)
     manifest_copy["_keep_config"] = keep_config
     manifest_copy["_purge"] = purge
+    manifest_copy["_rootless"] = rootless
     _cleanup_upstream(ctx, manifest_copy)
 
     if has_manifest:
@@ -645,7 +686,8 @@ def uninstall(
                 _remove_file(shortcut)
 
     _cleanup_dirs(ctx, manifest, keep_config, purge)
-    _disconnect_warp(ctx)
+    if not rootless:
+        _disconnect_warp(ctx)
 
     if not dry_run and ctx.failures == 0:
         # The manifest may live inside a directory we removed; ensure it's gone.

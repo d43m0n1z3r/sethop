@@ -10,6 +10,7 @@ import time
 from typing import Callable, List, Optional, Tuple
 
 from .collector import Collector, Snapshot
+from .errors import is_client_disconnect, translate_os_error
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 9100
@@ -113,6 +114,22 @@ def format_prometheus(snapshot: Snapshot, usage: Optional[dict] = None) -> str:
         "# HELP sethop_last_refresh_timestamp_seconds Unix timestamp of the last collector refresh.",
         "# TYPE sethop_last_refresh_timestamp_seconds gauge",
         f"sethop_last_refresh_timestamp_seconds {snapshot.timestamp_epoch:.3f}",
+        "",
+        "# HELP sethop_backend_info Active router backend metadata (value is always 1).",
+        "# TYPE sethop_backend_info gauge",
+        (
+            f'sethop_backend_info{{backend="{_esc_label(getattr(snapshot, "backend", "warp"))}",'
+            f'rootless="{"1" if getattr(snapshot, "rootless", False) else "0"}",'
+            f'shim="{_esc_label(getattr(snapshot, "shim_kind", "none"))}"}} 1'
+        ),
+        "",
+        "# HELP sethop_pool_endpoints_healthy Number of healthy egress pool endpoints.",
+        "# TYPE sethop_pool_endpoints_healthy gauge",
+        f"sethop_pool_endpoints_healthy {int(getattr(snapshot, 'pool_healthy', 0) or 0)}",
+        "",
+        "# HELP sethop_pool_endpoints_total Total configured egress pool endpoints.",
+        "# TYPE sethop_pool_endpoints_total gauge",
+        f"sethop_pool_endpoints_total {int(getattr(snapshot, 'pool_total', 0) or 0)}",
     ])
 
     if isinstance(usage, dict):
@@ -148,6 +165,19 @@ def format_prometheus(snapshot: Snapshot, usage: Optional[dict] = None) -> str:
 
     lines.append("")
     return "\n".join(lines)
+
+
+class _ReusableMetricsServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        import sys
+
+        exc = sys.exc_info()[1]
+        if exc is not None and is_client_disconnect(exc):
+            return
+        super().handle_error(request, client_address)
 
 
 class MetricsServer:
@@ -188,37 +218,60 @@ class MetricsServer:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                path = self.path.split("?", 1)[0]
-                if path == "/metrics":
-                    snap = parent._get_snapshot()
-                    usage_data = parent._usage_tracker.get(days=7) if parent._usage_tracker is not None else None
-                    body = format_prometheus(snap, usage=usage_data).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                elif path == "/healthz":
-                    snap = parent._get_snapshot()
-                    payload = {
-                        "ok": True,
-                        "schema_version": snap.schema_version,
-                        "timestamp": snap.timestamp,
-                        "read_only": snap.read_only,
-                    }
-                    body = (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                else:
-                    body = b"not found\n"
-                    self.send_response(404)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                try:
+                    path = self.path.split("?", 1)[0]
+                    if path == "/metrics":
+                        snap = parent._get_snapshot()
+                        usage_data = parent._usage_tracker.get(days=7) if parent._usage_tracker is not None else None
+                        body = format_prometheus(snap, usage=usage_data).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif path == "/healthz":
+                        snap = parent._get_snapshot()
+                        payload = {
+                            "ok": True,
+                            "schema_version": snap.schema_version,
+                            "timestamp": snap.timestamp,
+                            "read_only": snap.read_only,
+                        }
+                        body = (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        body = b"not found\n"
+                        self.send_response(404)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                except OSError as exc:
+                    if is_client_disconnect(exc):
+                        return
+                    try:
+                        body = b"internal server error\n"
+                        self.send_response(500)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except OSError:
+                        pass
+                except Exception:
+                    try:
+                        body = b"internal server error\n"
+                        self.send_response(500)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except OSError:
+                        pass
 
             def log_message(self, format: str, *args: object) -> None:
                 return  # keep stdout/stderr quiet
@@ -235,10 +288,13 @@ class MetricsServer:
     def start(self, background: bool = False) -> None:
         self._stop_event.clear()
         self.collector.refresh(force_egress=True)
-        self._server = http.server.ThreadingHTTPServer(
-            (self.host, self.port),
-            self._make_handler(),
-        )
+        try:
+            self._server = _ReusableMetricsServer(
+                (self.host, self.port),
+                self._make_handler(),
+            )
+        except OSError as exc:
+            raise translate_os_error(exc, f"metrics server bind {self.host}:{self.port}") from exc
 
         def _bg_refresh() -> None:
             while not self._stop_event.wait(self.refresh_interval):

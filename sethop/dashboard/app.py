@@ -180,6 +180,10 @@ class Dashboard:
         self.warp_detail = ""
         self.warp_mode = ""
         self.warp_protocol = ""
+        self.backend = "warp"
+        self.rootless = False
+        self.pool_healthy = 0
+        self.pool_total = 0
         self.egress_ip = ""
         self.egress_meta = ""
         self.egress_latency_ms: Optional[int] = None
@@ -303,6 +307,10 @@ class Dashboard:
             self.warp_detail = snap.warp_detail
             self.warp_mode = snap.warp_mode
             self.warp_protocol = snap.warp_protocol
+            self.backend = getattr(snap, "backend", "warp")
+            self.rootless = bool(getattr(snap, "rootless", False))
+            self.pool_healthy = int(getattr(snap, "pool_healthy", 0) or 0)
+            self.pool_total = int(getattr(snap, "pool_total", 0) or 0)
             self.egress_ip = snap.egress_ip
             self.egress_meta = snap.egress_meta
             self.egress_latency_ms = snap.egress_latency_ms
@@ -333,6 +341,11 @@ class Dashboard:
             self.warp_detail = str(warp.get("detail", ""))
             self.warp_mode = str(warp.get("mode", ""))
             self.warp_protocol = str(warp.get("protocol", ""))
+            be = data.get("backend") if isinstance(data.get("backend"), dict) else {}
+            self.backend = str(be.get("name", "warp"))
+            self.rootless = bool(be.get("rootless", False))
+            self.pool_healthy = int(be.get("pool_healthy", 0) or 0)
+            self.pool_total = int(be.get("pool_total", 0) or 0)
             self.egress_ip = str(warp.get("egress_ip", ""))
             self.egress_meta = str(warp.get("egress_meta", ""))
             self.egress_latency_ms = warp.get("egress_latency_ms")
@@ -409,6 +422,10 @@ class Dashboard:
             warp_detail=self.warp_detail,
             warp_mode=self.warp_mode,
             warp_protocol=self.warp_protocol,
+            backend=self.backend,
+            rootless=self.rootless,
+            pool_healthy=self.pool_healthy,
+            pool_total=self.pool_total,
             egress_ip=self.egress_ip,
             egress_meta=self.egress_meta,
             egress_latency_ms=self.egress_latency_ms,

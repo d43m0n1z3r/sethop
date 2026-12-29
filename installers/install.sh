@@ -82,6 +82,10 @@ Usage:
 Options:
   --account          Install without routing (paid OpenCode accounts)
   --no-warp          Skip WARP and openhop routing setup
+  --rootless         Install native lane shim without sudo, WARP, or openhop.cfd
+  --backend NAME     Select router backend: warp, proxy, or pool
+  --proxy URL        Default proxy URL for native shim (e.g. http://127.0.0.1:1080)
+  --legacy-openhop   Download and run the legacy openhop.cfd archive
   --skip-dashboard   Do not install the dashboard launcher alias (sethop-dash)
   --openhop-sha256 H Override the pinned openhop source archive SHA-256
   --allow-unverified-openhop  Explicitly skip openhop archive hash verification
@@ -93,6 +97,10 @@ EOF
 INSTALL_ROUTING=true
 INSTALL_DASHBOARD=true
 MODE_LABEL="unlimited"
+ROOTLESS=false
+BACKEND=""
+PROXY_URL=""
+LEGACY_OPENHOP=false
 OPENHOP_SHA256_OVERRIDE=""
 ALLOW_UNVERIFIED_OPENHOP=false
 
@@ -106,6 +114,35 @@ while [ "$#" -gt 0 ]; do
         --no-warp)
             INSTALL_ROUTING=false
             MODE_LABEL="no-warp"
+            shift
+            ;;
+        --rootless)
+            ROOTLESS=true
+            INSTALL_ROUTING=false
+            [ -z "$BACKEND" ] && BACKEND="proxy"
+            MODE_LABEL="unlimited"
+            shift
+            ;;
+        --backend)
+            [ "$#" -ge 2 ] || die "--backend requires warp, proxy, or pool"
+            BACKEND="$2"
+            shift 2
+            ;;
+        --backend=*)
+            BACKEND="${1#*=}"
+            shift
+            ;;
+        --proxy)
+            [ "$#" -ge 2 ] || die "--proxy requires a URL"
+            PROXY_URL="$2"
+            shift 2
+            ;;
+        --proxy=*)
+            PROXY_URL="${1#*=}"
+            shift
+            ;;
+        --legacy-openhop)
+            LEGACY_OPENHOP=true
             shift
             ;;
         --skip-dashboard)
@@ -134,6 +171,17 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+if [ -n "$BACKEND" ]; then
+    case "$BACKEND" in
+        warp|proxy|pool) ;;
+        *) die "--backend must be one of: warp, proxy, pool" ;;
+    esac
+    if [ "$BACKEND" = "proxy" ]; then
+        ROOTLESS=true
+        INSTALL_ROUTING=false
+    fi
+fi
 
 if [ -n "$OPENHOP_SHA256_OVERRIDE" ]; then
     case "$OPENHOP_SHA256_OVERRIDE" in
@@ -175,7 +223,7 @@ init_install_log() {
 REPO_RAW_BASE="${SETHOP_RELEASE_BASE:-https://raw.githubusercontent.com/d43m0n1z3r/sethop/main}"
 DASHBOARD_DIR="$SHARE_DIR"
 BIN_DIR="$HOME/.local/bin"
-SETHOP_RELEASE_JSON_SHA256="92522dc47fd092378f3a129d77c9d40515dcf0a670010911e1002cad86b4f7b8"
+SETHOP_RELEASE_JSON_SHA256="a5242800586e878a8916beebbee82991631d66cf4831c72ac9ba7cb541614a1b"
 
 SOURCE_DIR=""
 TMP_PATHS=()
@@ -284,6 +332,8 @@ box "sethop  ·  automated setup ($PLATFORM)" "https://openhop.cfd  ·  mode: $M
 install_sethop_files() {
     prepare_source
     local args=(install-files --source "$SOURCE_DIR" --mode "$MODE_LABEL")
+    [ -n "$BACKEND" ] && args+=(--backend "$BACKEND")
+    [ "$ROOTLESS" = true ] && args+=(--rootless)
     [ "$INSTALL_DASHBOARD" = false ] && args+=(--skip-dashboard)
     PYTHONPATH="$SOURCE_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m sethop "${args[@]}" \
         || die "Failed to install verified sethop files"
@@ -458,12 +508,26 @@ fi
 
 init_install_log
 
-# ---------------------------------------------------------------- account / no-warp path
+# ---------------------------------------------------------------- account / no-warp / rootless path
 if [ "$INSTALL_ROUTING" = false ]; then
-    step "2/2" "Installing sethop (no routing)"
-    say "Routing skipped ($MODE_LABEL mode) — opencode uses your direct network"
-    install_sethop_files
-    box "Setup complete  ·  $MODE_LABEL mode" "Switch later with: sethop toggle unlimited"
+    if [ "$ROOTLESS" = true ]; then
+        step "2/2" "Installing sethop (rootless native shim)"
+        say "Rootless mode (${BACKEND:-proxy}) — skipping sudo, systemd, WARP, and openhop.cfd"
+        install_sethop_files
+        if [ -n "$PROXY_URL" ]; then
+            SETHOP_BACKEND="${BACKEND:-proxy}" SETHOP_ROOTLESS=1 SETHOP_PROXY_URL="$PROXY_URL" sethop_cli toggle unlimited \
+                || warn "Native shim could not be activated automatically — run: sethop toggle unlimited"
+        else
+            SETHOP_BACKEND="${BACKEND:-proxy}" SETHOP_ROOTLESS=1 sethop_cli toggle unlimited \
+                || warn "Native shim could not be activated automatically — run: sethop toggle unlimited"
+        fi
+        box "Setup complete  ·  rootless mode" "Zero sudo — run sethop to monitor & control"
+    else
+        step "2/2" "Installing sethop (no routing)"
+        say "Routing skipped ($MODE_LABEL mode) — opencode uses your direct network"
+        install_sethop_files
+        box "Setup complete  ·  $MODE_LABEL mode" "Switch later with: sethop toggle unlimited"
+    fi
     exit 0
 fi
 
@@ -496,7 +560,18 @@ else
     if [ "$ALLOW_UNVERIFIED_OPENHOP" = true ]; then
         warn "Skipping openhop source SHA-256 verification (--allow-unverified-openhop)"
     else
-        if [ -n "$OPENHOP_SHA256_OVERRIDE" ]; then
+        if [ -n "$BACKEND" ]; then
+    case "$BACKEND" in
+        warp|proxy|pool) ;;
+        *) die "--backend must be one of: warp, proxy, pool" ;;
+    esac
+    if [ "$BACKEND" = "proxy" ]; then
+        ROOTLESS=true
+        INSTALL_ROUTING=false
+    fi
+fi
+
+if [ -n "$OPENHOP_SHA256_OVERRIDE" ]; then
             muted "Using caller-supplied openhop SHA-256 pin"
         fi
         verify_sha256 "$tmp_zip" "$expected_sha" "openhop source archive" \

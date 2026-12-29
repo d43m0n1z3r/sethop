@@ -5,7 +5,7 @@
 **Cross-platform installer, mode switcher, and interactive terminal dashboard for [openhop](https://openhop.cfd).**
 
 <p>
-  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.8.1-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
+  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.9.0-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
   <a href="#interactive-dashboard"><img alt="Dashboard" src="https://img.shields.io/badge/dashboard-TUI%20%2B%20Pixel--Cyber%20Web-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Stack" src="https://img.shields.io/badge/stack-Python%203.9%2B%20%C2%B7%20Bash%20%C2%B7%20PowerShell-19191b?style=flat-square&labelColor=0f0f10&color=7497b8" /></a>
@@ -65,7 +65,9 @@ Click or Tab/←→ · [a] stats · [o] output · [y] copy · [p] pause · [q] q
 
 | Area | What it does |
 | --- | --- |
-| **Automated Installers** | Detects `apt` (deb822 `.sources` + dynamic codename), `dnf`, `pacman`, `zypper`, Homebrew (`launchctl bootstrap/bootout`), and Windows MSI/user-local install (skips `WindowsApps` Python stub, registers `HKCU` uninstall entry) |
+| **Automated Installers** | Detects `apt` (deb822 `.sources` + dynamic codename), `dnf`, `pacman`, `zypper`, Homebrew (`launchctl bootstrap/bootout`), and Windows MSI/user-local install (skips `WindowsApps` Python stub, registers `HKCU` uninstall entry); supports zero-`sudo` `--rootless` native `sethop-lane` shims |
+| **Pluggable Egress Pool & Proxy** | Pure-stdlib `sethop/backends.py` (WARP, HTTP `CONNECT`, RFC 1928/1929 SOCKS5 / `socks5h://`) + `sethop proxy` (`127.0.0.1:41987` `CONNECT` failover, zero MITM) + optional loopback reverse-proxy (`reverse_port`) for inline `429`/`403` retry with SSE pass-through |
+| **Cross-Platform Error Handling** | Unified `sethop/errors.py` (POSIX `errno` + Windows `winerror`), `safe_print` (`cp1252`/broken-pipe safe), CLI `--json` error envelopes, Web `apiFetch` timeout + `400`/`413`/`500` boundaries, and `Collector` probe isolation (`probe_errors`) |
 | **Interactive TUI** | Modular `sethop/dashboard/` terminal UI with mouse/keyboard, 4 themes, `NO_COLOR`, `/` log search, `F` follow-tail, `y` clipboard copy, analytics view, deep diagnostics view, report export, and masked sudo password popup (Linux/macOS) |
 | **Pixel-Cyber Web Dashboard** | Offline, zero-dependency local web UI (`sethop web`) over `127.0.0.1` — **detaches in background by default** (close terminal anytime, reuses running instance, stop via `sethop web stop` or in-page **stop** button) with token auth, CSRF check, SSE live updates, Usage Tracking card, native guard start/stop toggle, CRT toggle, 4 themes, and full TUI parity |
 | **Unified Usage Tracking** | Read-only OpenCode AI usage (`opencode.db`: tokens, sessions, assistant messages, cost, top models) combined with routing metrics (hops, unique IPs/`/64`s, colos, tokens/hop) across `sethop usage`, TUI `[a] Stats`, Web Analytics tab, and Prometheus `/metrics` |
@@ -132,12 +134,20 @@ powershell -ExecutionPolicy Bypass -File installers\install.ps1 -Account
 | --- | --- | --- |
 | Linux / macOS | `--account` | Install dashboard without WARP or routing (paid accounts) |
 | Linux / macOS | `--no-warp` | Skip WARP and lane shim setup |
+| Linux / macOS | `--rootless` | Install native `sethop-lane` shim without `sudo`, WARP, or `openhop.cfd` |
+| Linux / macOS | `--backend NAME` | Select router backend: `warp`, `proxy`, or `pool` |
+| Linux / macOS | `--proxy URL` | Default proxy URL for native shim (e.g. `http://127.0.0.1:1080`) |
+| Linux / macOS | `--legacy-openhop` | Opt into downloading and running the legacy `openhop.cfd` archive |
 | Linux / macOS | `--skip-dashboard` | Skip installing `sethop-dash` |
 | Linux / macOS | `--openhop-sha256 H` | Override the pinned openhop source archive SHA-256 |
 | Linux / macOS | `--allow-unverified-openhop` | Explicitly skip openhop archive hash verification (not recommended) |
 | Linux / macOS | `-h`, `--help` | Show usage and exit |
 | Windows | `-Account` | Install dashboard without WARP or routing |
 | Windows | `-NoWarp` | Skip WARP and openhop download |
+| Windows | `-Rootless` | Install native `opencode.cmd` shim without Admin, WARP, or `openhop.exe` |
+| Windows | `-Backend NAME` | Select router backend: `warp`, `proxy`, or `pool` |
+| Windows | `-Proxy URL` | Default proxy URL for native shim |
+| Windows | `-LegacyOpenhop` | Opt into downloading legacy `openhop.exe` |
 | Windows | `-SkipDashboard` | Skip creating `sethop-dash.cmd` and copying `dashboard.py` |
 | Windows | `-OpenhopSha256 H` | Override the pinned `openhop.exe` SHA-256 |
 | Windows | `-AllowUnverifiedOpenhop` | Explicitly skip `openhop.exe` hash verification (not recommended) |
@@ -291,7 +301,7 @@ sethop toggle status
 
 ## CLI, Updates & Uninstall
 
-Version **`1.8.1`** ships a single unified Python CLI (`sethop` / `python3 -m sethop`, requiring Python **3.9+**; `sethop-dash` remains available as a backwards-compatible alias). The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
+Version **`1.9.0`** ships a single unified Python CLI (`sethop` / `python3 -m sethop`, requiring Python **3.9+**; `sethop-dash` remains available as a backwards-compatible alias). The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
 
 | Command | What it does |
 | --- | --- |
@@ -307,7 +317,9 @@ Version **`1.8.1`** ships a single unified Python CLI (`sethop` / `python3 -m se
 | `sethop history [--limit N] [--type TYPE] [--json]` | Inspect recorded JSONL events |
 | `sethop stats [--json]` | Show hop duration median/p95/rate, quota-hit trends, burnt blocks & reset countdown |
 | `sethop usage [--days N] [--json]` | Show unified OpenCode AI (`opencode.db`) + routing usage & efficiency metrics |
-| `sethop hop [--no-resume] [--no-verify-opencode] [--json]` | Native fast hop with `MASQUE` enforcement, `opencode.ai` check, and auto-resume |
+| `sethop hop [--backend NAME] [--no-resume] [--no-verify-opencode] [--json]` | Native fast hop (or pool switch) with `MASQUE` enforcement, `opencode.ai` check, and auto-resume |
+| `sethop proxy [start\|stop\|status] [--foreground] [--json]` | Manage the local stdlib `CONNECT` failover & optional reverse-retry proxy daemon |
+| `sethop pool [list\|test\|switch\|burn] [--name NAME] [--ip IP] [--json]` | Inspect, probe, switch, or mark burnt endpoints in the egress pool |
 | `sethop guard [start\|stop\|status] [--foreground] [--json]` | Manage the fast `1.5s` native Python quota guard daemon |
 | `sethop diagnostics [--skip-endpoints] [--apply-endpoint IP:PORT] [--json]` | Read-only firewall, DNS/IPv6 leak, TLS, and endpoint checks |
 | `sethop report [--output FILE] [--no-logs] [--redact-ips MODE] [--json]` | Export a redacted `.zip` or `.tar.gz` diagnostics bundle |
@@ -358,6 +370,7 @@ flowchart LR
 | History store | `~/.local/state/sethop/history.jsonl` | `~/.local/state/sethop/history.jsonl` | `%LOCALAPPDATA%\sethop\history.jsonl` |
 | Collector state & lock | `~/.local/state/sethop/{state.json,writer.lock}` | `~/.local/state/sethop/{state.json,writer.lock}` | `%LOCALAPPDATA%\sethop\{state.json,writer.lock}` |
 | Web & guard daemon state | `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}` | `~/.local/state/sethop/{web.json,web.token,web.log,guard.json}` | `%LOCALAPPDATA%\sethop\{web.json,web.token,web.log,guard.json}` |
+| Proxy & native shim state | `~/.local/state/sethop/{proxy.env,proxy.json,proxy.log}` | `~/.local/state/sethop/{proxy.env,proxy.json,proxy.log}` | `%LOCALAPPDATA%\sethop\{proxy.env,proxy.json,proxy.log}` |
 | OpenCode DB (read-only) | `~/.local/share/opencode/opencode.db` | `~/.local/share/opencode/opencode.db` | `%LOCALAPPDATA%\opencode\opencode.db` |
 | Installer log | `~/.local/state/sethop/install.log` | `~/.local/state/sethop/install.log` | — |
 | Legacy dashboard state | `~/.local/state/sethop-dash/state.json` | `~/.local/state/sethop-dash/state.json` | `%LOCALAPPDATA%\sethop\dashboard-state.json` |
@@ -408,7 +421,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.8.1` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
+The generated file is headed `# Managed by sethop 1.9.0` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
 
 **Handle exhausted `/64` blocks** — *When `sethop` shows many burnt blocks before the ~`01:05 UTC` daily reset.*
 
@@ -440,6 +453,8 @@ sethop/
 │   ├── probes.py / collector.py    # Parallel collector, caching, Snapshot, WriterLock
 │   ├── logscan.py / history.py     # Incremental log scanner, locked JSONL store & analytics
 │   ├── router.py                   # Native fast hop, burnt /64 pool, opencode.ai probe, auto-resume & guard
+│   ├── backends.py / proxy.py      # Pluggable WARP/HTTP/SOCKS5 pool, CONNECT failover & reverse-retry proxy
+│   ├── errors.py                   # Cross-platform error hierarchy, errno/winerror translation & formatting
 │   ├── usage.py                    # Read-only opencode.db + routing usage & efficiency tracker
 │   ├── metrics.py                  # Prometheus exporter (incl. usage gauges) & loopback /metrics + /healthz
 │   ├── diagnostics.py / report.py  # Mode-aware diagnostics, endpoint benchmark & redacted bundles
@@ -454,7 +469,7 @@ sethop/
 ├── scripts/generate_release.py # Regenerate release.json (recursive sethop/**/*.py + sethop/web/*)
 ├── release.json                # Versioned file hashes + upstream pins
 ├── dashboard/                  # Thin compatibility shim & launchers
-├── tests/                      # Isolated pytest/unittest suite (120+ tests)
+├── tests/                      # Isolated pytest/unittest suite (170+ tests)
 ├── .github/workflows/
 │   ├── ci.yml                  # Python 3.9 (ubuntu-24.04) / 3.12 + PowerShell parse
 │   └── release.yml             # Tag-triggered source archives + SHA256SUMS release
@@ -477,7 +492,7 @@ python3 scripts/generate_release.py --check
 
 ## Documentation
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.8.1`
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.9.0`
 - **[docs/README.md](docs/README.md)** — Full user guide and platform setup instructions
 - **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)** — Technical architecture, config schema, security notes, and troubleshooting
 

@@ -217,7 +217,7 @@ def check_mode(
             data = shim.read_bytes()[:4096]
             if data.startswith(b"#!"):
                 text = data.decode("utf-8", errors="ignore").lower()
-                if any(k in text for k in ("zen-lane", "opencode-unlimited", "openhop")):
+                if any(k in text for k in ("sethop-lane", "zen-lane", "opencode-unlimited", "openhop")):
                     return "unlimited", "lane shim"
                 return "account", "direct script"
             return "account", "native binary"
@@ -292,6 +292,14 @@ def parse_trace_body(raw: str, via_proxy: bool = False, port: int = 40000, laten
         warp_flag=warp,
         colo=colo,
     )
+
+
+def probe_backend_egress(backend: Any, timeout: float = 4.0) -> EgressResult:
+    """Probe egress IP/colo/latency through any EgressBackend instance."""
+    try:
+        return backend.probe_egress(timeout=timeout)
+    except Exception:
+        return EgressResult()
 
 
 def probe_egress_ip(

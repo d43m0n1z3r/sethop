@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # Console styling (matches the installer palette, respects NO_COLOR / non-tty)
@@ -46,36 +48,70 @@ def _c(text: str, *names: str) -> str:
     return f"{prefix}{text}{_PALETTE['reset']}" if prefix else text
 
 
+_GLYPH_ASCII_MAP = str.maketrans(
+    {
+        "●": "+",
+        "◐": "!",
+        "✕": "x",
+        "•": "*",
+        "─": "-",
+        "·": "-",
+        "…": "...",
+    }
+)
+
+
+def safe_print(text: str, *, stream=None) -> None:
+    """Print text safely on legacy Windows codepages and closed POSIX pipes."""
+    target = stream if stream is not None else os.sys.stdout
+    try:
+        print(text, file=target)
+    except UnicodeEncodeError:
+        ascii_text = text.translate(_GLYPH_ASCII_MAP)
+        encoding = getattr(target, "encoding", None) or "ascii"
+        safe_text = ascii_text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        try:
+            print(safe_text, file=target)
+        except BrokenPipeError:
+            pass
+        except OSError:
+            pass
+    except BrokenPipeError:
+        pass
+    except OSError:
+        pass
+
+
 def say(msg: str) -> None:
-    print(f"  {_c(msg, 'fg')}")
+    safe_print(f"  {_c(msg, 'fg')}")
 
 
 def muted(msg: str) -> None:
-    print(f"  {_c(msg, 'muted')}")
+    safe_print(f"  {_c(msg, 'muted')}")
 
 
 def ok(msg: str) -> None:
-    print(f"  {_c('●', 'ok')} {msg}")
+    safe_print(f"  {_c('●', 'ok')} {msg}")
 
 
 def warn(msg: str) -> None:
-    print(f"  {_c('◐', 'warn')} {msg}")
+    safe_print(f"  {_c('◐', 'warn')} {msg}")
 
 
 def bad(msg: str) -> None:
-    print(f"  {_c('✕', 'err')} {msg}", file=os.sys.stderr)
+    safe_print(f"  {_c('✕', 'err')} {msg}", stream=os.sys.stderr)
 
 
 def info(msg: str) -> None:
-    print(f"  {_c('•', 'accent')} {msg}")
+    safe_print(f"  {_c('•', 'accent')} {msg}")
 
 
 def heading(title: str, subtitle: str = "") -> None:
-    print()
-    print(f"  {_c(title, 'bright', 'bold')}")
+    safe_print("")
+    safe_print(f"  {_c(title, 'bright', 'bold')}")
     if subtitle:
-        print(f"  {_c(subtitle, 'sec')}")
-    print()
+        safe_print(f"  {_c(subtitle, 'sec')}")
+    safe_print("")
 
 
 # ---------------------------------------------------------------------------
@@ -110,7 +146,7 @@ def run_cmd(
         return None, "", "", f"timed out after {int(timeout)}s"
     except PermissionError as exc:
         return None, "", "", f"permission denied: {exc}"
-    except OSError as exc:
+    except (OSError, ValueError, UnicodeError) as exc:
         return None, "", "", str(exc)
 
 
@@ -129,7 +165,7 @@ def run_tty(argv: Sequence[str], timeout: float = 120.0, env: Optional[Mapping[s
         return None, "", "", f"command not found: {argv[0]}"
     except subprocess.TimeoutExpired:
         return None, "", "", f"timed out after {int(timeout)}s"
-    except OSError as exc:
+    except (OSError, ValueError, UnicodeError) as exc:
         return None, "", "", str(exc)
 
 
@@ -153,7 +189,7 @@ def run_cmd_attached(
         return None, "", "", f"command not found: {argv[0]}"
     except subprocess.TimeoutExpired:
         return None, "", "", f"timed out after {int(timeout)}s"
-    except OSError as exc:
+    except (OSError, ValueError, UnicodeError) as exc:
         return None, "", "", str(exc)
 
 
@@ -187,7 +223,7 @@ def run_cmd_stdin(
         return None, "", "", f"timed out after {int(timeout)}s"
     except PermissionError as exc:
         return None, "", "", f"permission denied: {exc}"
-    except OSError as exc:
+    except (OSError, ValueError, UnicodeError) as exc:
         return None, "", "", str(exc)
 
 
@@ -321,6 +357,113 @@ def force_symlink(target: Path, link: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Daemon / PID helpers
+# ---------------------------------------------------------------------------
+
+
+def is_pid_alive(pid: int) -> bool:
+    """Return True if a local process with ``pid`` appears to be alive."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        rc, out, _, err = run_cmd(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], timeout=5.0)
+        if err or rc != 0 or not out:
+            return False
+        target = str(pid)
+        for row in csv.reader(out.splitlines()):
+            if len(row) >= 2 and row[1].strip() == target:
+                return True
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def read_pid_state(path: Path) -> Optional[Dict[str, Any]]:
+    """Read a JSON daemon state file, returning None if missing or malformed."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def write_pid_state(path: Path, payload: Mapping[str, Any]) -> None:
+    """Atomically write a JSON daemon state file with restricted POSIX perms."""
+    atomic_write_text(
+        Path(path),
+        json.dumps(dict(payload), indent=2) + "\n",
+        mode=0o600 if os.name != "nt" else None,
+    )
+
+
+def remove_pid_state(path: Path, expected_pid: Optional[int] = None) -> None:
+    """Remove a JSON daemon state file if owned by ``expected_pid`` (or unconditionally)."""
+    p = Path(path)
+    if expected_pid is not None:
+        cur = read_pid_state(p)
+        if not cur or int(cur.get("pid") or 0) != expected_pid:
+            return
+    try:
+        p.unlink()
+    except OSError:
+        pass
+
+
+def spawn_detached_python(
+    args: Sequence[str],
+    log_path: Path,
+    *,
+    env: Optional[Mapping[str, str]] = None,
+    add_pkg_root: Optional[Path] = None,
+) -> subprocess.Popen:
+    """Spawn a detached background Python process redirecting stdio to ``log_path``."""
+    import sys as _sys
+
+    log_path = Path(log_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    child_env = dict(os.environ if env is None else env)
+    if add_pkg_root is not None:
+        pkg_root = str(Path(add_pkg_root).resolve())
+        existing_pypath = child_env.get("PYTHONPATH", "")
+        pypath_parts = [p for p in existing_pypath.split(os.pathsep) if p] if existing_pypath else []
+        if pkg_root not in pypath_parts:
+            pypath_parts.insert(0, pkg_root)
+        child_env["PYTHONPATH"] = os.pathsep.join(pypath_parts)
+
+    argv = [_sys.executable, *args]
+    log_fh = log_path.open("ab")
+    kwargs: Dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": log_fh,
+        "stderr": log_fh,
+        "env": child_env,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        return subprocess.Popen(argv, **kwargs)
+    finally:
+        try:
+            log_fh.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Versions
 # ---------------------------------------------------------------------------
 
@@ -355,17 +498,23 @@ __all__: List[str] = [
     "normalize_semver",
     "ok",
     "parse_version",
+    "is_pid_alive",
     "is_root",
     "is_sudo_incorrect_password",
     "is_sudo_password_required",
     "make_priv_runner",
+    "read_pid_state",
+    "remove_pid_state",
     "run_cmd",
     "run_cmd_attached",
     "run_cmd_stdin",
     "run_tty",
+    "safe_print",
     "say",
     "sha256_bytes",
     "sha256_file",
+    "spawn_detached_python",
     "version_newer",
     "warn",
+    "write_pid_state",
 ]

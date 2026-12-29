@@ -38,7 +38,15 @@ from .probes import (
     resolve_runtime_paths,
     warp_cmd,
 )
-from .util import atomic_write_text, run_cmd
+from .util import (
+    atomic_write_text,
+    is_pid_alive as _is_pid_alive,
+    read_pid_state as _read_json_file,
+    remove_pid_state as _remove_pid_state,
+    run_cmd,
+    spawn_detached_python,
+    write_pid_state as _write_pid_state,
+)
 
 OpencodeFetcherFn = Callable[[str, float], Tuple[Optional[int], Optional[int], str]]
 
@@ -744,8 +752,14 @@ def run_native_hop(
     jitter_fn: Optional[Callable[[float], float]] = None,
     env: Optional[Mapping[str, str]] = None,
     on_verified_success: Optional[Callable[[Any], None]] = None,
+    pool: Optional[Any] = None,
+    backend_name: Optional[str] = None,
 ):
     """Execute a fast, MASQUE-enforcing, verified egress IP rotation.
+
+    When a multi-endpoint ``pool`` (or a non-WARP ``backend_name``) is supplied,
+    switches to the next healthy non-burnt endpoint immediately before falling
+    back to sequential WARP re-registration.
 
     Returns ``sethop.heal.VerifiedHopResult``.
     """
@@ -757,6 +771,44 @@ def run_native_hop(
     state_file = paths.guard_state_file
     state = load_guard_state(state_file)
     prune_burnt(state, now=now_wall)
+
+    if pool is not None:
+        pool_backends = pool.backends
+        is_multi = len(pool_backends) > 1
+        target_non_warp = bool(backend_name and backend_name != "warp")
+        if is_multi or target_non_warp:
+            cur_backend = pool.active()
+            pre_ip = cur_backend.health.egress_ip if cur_backend is not None else ""
+            if burn_pre_ip and cur_backend is not None and pre_ip:
+                pool.mark_burnt(cur_backend.name, pre_ip)
+                burn_ip(state, pre_ip, reset_time_utc=reset_time_utc, now=now_wall)
+            chosen = pool.switch_next(prefer_name=backend_name)
+            if chosen is not None and chosen.kind != "warp":
+                res = chosen.probe_egress(timeout=3.0) if egress_fetcher is None else probe_egress_ip(
+                    proxy_host, proxy_port, via_proxy=True, timeout=3.0, fetcher=egress_fetcher
+                )
+                post_ip = res.ip
+                is_b = bool(post_ip and is_burnt(state, post_ip, now=now_wall))
+                ok_switch = bool(post_ip and not is_b)
+                if ok_switch:
+                    state["current"] = post_ip
+                    state["hops"] = int(state.get("hops", 0) or 0) + 1
+                    state["last_hop"] = int(wall_clock())
+                    state["last_ok_hop"] = int(wall_clock())
+                    save_guard_state(state_file, state)
+                result = VerifiedHopResult(
+                    ok=ok_switch,
+                    attempts=1,
+                    duration_s=clock() - t0,
+                    pre_ip=pre_ip,
+                    post_ip=post_ip,
+                    burnt=is_b,
+                    error="" if ok_switch else ("egress IP is burnt" if is_b else f"backend {chosen.name} unreachable"),
+                    colo=res.colo,
+                )
+                if ok_switch and on_verified_success is not None:
+                    on_verified_success(result)
+                return result
 
     pre = probe_egress_ip(proxy_host, proxy_port, via_proxy=True, timeout=3.0, fetcher=egress_fetcher)
     pre_ip = pre.ip
@@ -967,39 +1019,6 @@ def run_native_hop(
 # ---------------------------------------------------------------------------
 
 
-def _is_pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        rc, out, _, err = run_cmd(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], timeout=5.0)
-        if err or rc != 0 or not out:
-            return False
-        target = str(pid)
-        for row in csv.reader(out.splitlines()):
-            if len(row) >= 2 and row[1].strip() == target:
-                return True
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
-def _read_json_file(path: Path) -> Optional[Dict[str, Any]]:
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
 class NativeGuard:
     """Fast 1.5s quota-log watcher + MASQUE self-healer + native hop engine."""
 
@@ -1029,8 +1048,12 @@ class NativeGuard:
         self._sleep = sleep_fn
         self._stop = threading.Event()
 
-        self.proxy_host = str(self.config.get("collector", "proxy_host", "127.0.0.1"))
-        self.proxy_port = int(self.config.get("collector", "proxy_port", 40000))
+        if bool(self.config.get("proxy", "enabled", False)):
+            self.proxy_host = str(self.config.get("proxy", "listen_host", "127.0.0.1"))
+            self.proxy_port = int(self.config.get("proxy", "listen_port", 41987))
+        else:
+            self.proxy_host = str(self.config.get("collector", "proxy_host", "127.0.0.1"))
+            self.proxy_port = int(self.config.get("collector", "proxy_port", 40000))
         self.poll_interval = max(0.5, float(self.config.get("router", "poll_interval", 1.5)))
         self.cooldown_s = int(self.config.get("router", "cooldown_seconds", 45))
         self.hunt_gap_s = int(self.config.get("router", "hunt_gap_seconds", 5))
@@ -1096,6 +1119,12 @@ class NativeGuard:
 
     def tick(self) -> Dict[str, Any]:
         """Run one scan + heal + hop iteration. Returns summary dict."""
+        try:
+            return self._tick_inner()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            return {"action": "error", "events": 0, "error": str(exc)}
+
+    def _tick_inner(self) -> Dict[str, Any]:
         resolved = resolve_runtime_paths(self.paths)
         log_res = self.scanner.scan(resolved.opencode_log_dir)
         # Skip initial seed events on startup so historical hits don't trigger immediate hops.
@@ -1171,11 +1200,7 @@ class NativeGuard:
             "started_at": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat(),
             "poll_interval": self.poll_interval,
         }
-        atomic_write_text(
-            self.paths.guard_daemon_file,
-            json.dumps(meta, indent=2) + "\n",
-            mode=0o600 if os.name != "nt" else None,
-        )
+        _write_pid_state(self.paths.guard_daemon_file, meta)
 
         def _handle_sig(signum: int, frame: object) -> None:
             self.stop()
@@ -1201,12 +1226,7 @@ class NativeGuard:
                 except Exception:
                     pass
         finally:
-            cur = _read_json_file(self.paths.guard_daemon_file)
-            if cur and cur.get("pid") == os.getpid():
-                try:
-                    self.paths.guard_daemon_file.unlink()
-                except OSError:
-                    pass
+            _remove_pid_state(self.paths.guard_daemon_file, expected_pid=os.getpid())
             try:
                 signal.signal(signal.SIGINT, prev_int)
                 if prev_term is not None and hasattr(signal, "SIGTERM"):
@@ -1248,35 +1268,16 @@ def start_guard_daemon(
     st = guard_daemon_status(paths)
     if st["running"]:
         return 0, st
-    argv = [sys.executable, "-m", "sethop", "guard", "start", "--foreground"]
+    args = ["-m", "sethop", "guard", "start", "--foreground"]
     if config_path is not None:
-        argv.extend(["--config", str(config_path)])
+        args.extend(["--config", str(config_path)])
     if profile:
-        argv.extend(["--profile", profile])
+        args.extend(["--profile", profile])
     log_path = paths.state_dir / "guard.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_fh = log_path.open("ab")
-    kwargs: Dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": log_fh,
-        "stderr": log_fh,
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
-    else:
-        kwargs["start_new_session"] = True
     try:
-        proc = subprocess.Popen(argv, **kwargs)
+        proc = spawn_detached_python(args, log_path)
     except OSError as exc:
-        log_fh.close()
         return 1, {"running": False, "error": str(exc)}
-    finally:
-        try:
-            log_fh.close()
-        except OSError:
-            pass
 
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:

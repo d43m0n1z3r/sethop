@@ -80,6 +80,10 @@ class RenderState:
     warp_detail: str = ""
     warp_mode: str = ""
     warp_protocol: str = ""
+    backend: str = "warp"
+    rootless: bool = False
+    pool_healthy: int = 0
+    pool_total: int = 0
     egress_ip: str = ""
     egress_meta: str = ""
     egress_latency_ms: Optional[int] = None
@@ -251,7 +255,13 @@ def render_warp_panel(s: RenderState, width: int, height: int) -> List[str]:
         row("Proxy", proxy_str),
     ]
     meta = st(f"{s.last_refresh_duration_ms}ms", "fg_muted") if s.last_refresh_at else ""
-    return make_box("WARP link", body, width, right_meta=meta, focused=(s.focused_panel == "warp"), height=height)
+    if s.backend != "warp":
+        title = f"{s.backend.upper()} link" + (" (rootless)" if s.rootless else "")
+        if s.pool_total > 0:
+            title += f" {s.pool_healthy}/{s.pool_total}"
+    else:
+        title = "WARP link"
+    return make_box(title, body, width, right_meta=meta, focused=(s.focused_panel == "warp"), height=height)
 
 
 def render_services_panel(s: RenderState, width: int, height: int) -> List[str]:
