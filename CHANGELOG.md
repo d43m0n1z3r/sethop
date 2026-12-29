@@ -2,6 +2,13 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.8.1] - 2026-12-29
+
+### Fixed
+- `sethop/web/style.css`: added `[hidden] { display: none !important; }` so `.pill`/`.btn` display rules never override the HTML `hidden` attribute (fixes `read-only` pill and `copy` button appearing while hidden).
+- `sethop/web/app.js`: stopped the SSE reconnect loop on HTTP `401` and showed a clear `"Unauthorized — open the tokenized URL from 'sethop web url' or run 'sethop web --open'."` banner.
+- `sethop/web_server.py`: persisted the per-user loopback auth token in `state_dir/web.token` (`0600` on POSIX) and added `Max-Age=2592000` (30 days) to the `HttpOnly; SameSite=Strict` `sethop_token` cookie so authenticated browser tabs survive both server and browser restarts.
+
 ## [1.8.0] - 2026-12-29
 
 ### Added

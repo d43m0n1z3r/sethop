@@ -921,7 +921,7 @@ class WebDashboardServer:
                     supplied = query["token"][0]
                     if hmac.compare_digest(supplied, state.token):
                         self.send_response(302)
-                        self.send_header("Set-Cookie", f"sethop_token={state.token}; HttpOnly; SameSite=Strict; Path=/")
+                        self.send_header("Set-Cookie", f"sethop_token={state.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000")
                         self.send_header("Location", "/")
                         self.send_header("Cache-Control", "no-store")
                         self.end_headers()

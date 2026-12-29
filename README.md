@@ -5,7 +5,7 @@
 **Cross-platform installer, mode switcher, and interactive terminal dashboard for [openhop](https://openhop.cfd).**
 
 <p>
-  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.8.0-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
+  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.8.1-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
   <a href="#interactive-dashboard"><img alt="Dashboard" src="https://img.shields.io/badge/dashboard-TUI%20%2B%20Pixel--Cyber%20Web-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Stack" src="https://img.shields.io/badge/stack-Python%203.9%2B%20%C2%B7%20Bash%20%C2%B7%20PowerShell-19191b?style=flat-square&labelColor=0f0f10&color=7497b8" /></a>
@@ -291,7 +291,7 @@ sethop toggle status
 
 ## CLI, Updates & Uninstall
 
-Version **`1.8.0`** ships a single unified Python CLI (`sethop` / `python3 -m sethop`, requiring Python **3.9+**; `sethop-dash` remains available as a backwards-compatible alias). The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
+Version **`1.8.1`** ships a single unified Python CLI (`sethop` / `python3 -m sethop`, requiring Python **3.9+**; `sethop-dash` remains available as a backwards-compatible alias). The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
 
 | Command | What it does |
 | --- | --- |
@@ -408,7 +408,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.8.0` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
+The generated file is headed `# Managed by sethop 1.8.1` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
 
 **Handle exhausted `/64` blocks** — *When `sethop` shows many burnt blocks before the ~`01:05 UTC` daily reset.*
 
@@ -477,7 +477,7 @@ python3 scripts/generate_release.py --check
 
 ## Documentation
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.8.0`
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.8.1`
 - **[docs/README.md](docs/README.md)** — Full user guide and platform setup instructions
 - **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)** — Technical architecture, config schema, security notes, and troubleshooting
 
