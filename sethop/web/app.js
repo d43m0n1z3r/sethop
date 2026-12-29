@@ -518,8 +518,20 @@
 
   // Initial fetch + live SSE stream
   fetch("/api/snapshot", { cache: "no-store" })
-    .then((r) => r.ok ? r.json() : null)
-    .then((data) => { if (data) renderSnapshot(data); })
-    .catch(() => {})
-    .finally(connectStream);
+    .then((r) => {
+      if (r.status === 401) {
+        $("#sync-state").textContent = "unauthorized";
+        $("#sync-state").className = "sync-state is-paused";
+        $("#status-text").textContent = "Unauthorized — open the tokenized URL from 'sethop web url' or run 'sethop web --open'.";
+        $("#status-banner").className = "status-banner level-warn";
+        return { unauthorized: true };
+      }
+      return r.ok ? r.json() : null;
+    })
+    .then((data) => {
+      if (data && data.unauthorized) return;
+      if (data) renderSnapshot(data);
+      connectStream();
+    })
+    .catch(() => connectStream());
 })();

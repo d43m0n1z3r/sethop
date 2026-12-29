@@ -74,6 +74,28 @@ _STATIC_TYPES = {
 }
 
 
+def _load_or_create_web_token(paths: Paths) -> str:
+    """Persist a per-user loopback auth token so browser tabs survive restarts."""
+    token_file = paths.state_dir / "web.token"
+    try:
+        if token_file.is_file():
+            existing = token_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 16:
+                return existing
+    except OSError:
+        pass
+    tok = secrets.token_urlsafe(24)
+    try:
+        atomic_write_text(
+            token_file,
+            tok + "\n",
+            mode=0o600 if os.name != "nt" else None,
+        )
+    except OSError:
+        pass
+    return tok
+
+
 class WebDashboardState:
     """Thread-safe controller backing the local web dashboard HTTP/SSE endpoints."""
 
@@ -90,7 +112,7 @@ class WebDashboardState:
         self.paths: Paths = collector.paths
         self.platform: str = self.paths.platform
         self.config: ConfigResult = config or collector.config
-        self.token: str = token or secrets.token_urlsafe(24)
+        self.token: str = token if token is not None else _load_or_create_web_token(self.paths)
         self.stdin_runner = stdin_runner
 
         cfg_refresh = float(self.config.get("collector", "refresh_interval", 2.0))

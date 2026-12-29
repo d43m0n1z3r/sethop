@@ -37,10 +37,10 @@
     "sethop/uninstall.py": "86091a937cbca6bc60bb09bcbc037cee36a0cc19d14c8ab29e8bfe11958e6d0d",
     "sethop/usage.py": "5cdb1ce9a2cae65127dc7c5eddc79bc0dc77717378c8c9be438c52ca0e73f252",
     "sethop/util.py": "8624fced1292cfa8bee1a66ad5d0d925d2b7876f72ad2ecd0468f0c82df67c68",
-    "sethop/web/app.js": "58f8b959bcfe657fd1cd8e012648dd85c41064f7c2ba816925ac5cbd5d8e320c",
+    "sethop/web/app.js": "0486ea3ffcd7512324ba056a5cfd736b717a13f3e46e185f1ca07126cc0ae3db",
     "sethop/web/index.html": "d3a3ee1c4cea0242880cbced06efcb6615571aeb5f2b89cf5fa0dfc4c52de867",
-    "sethop/web/style.css": "efa1a94d4b3bf7d170c3632d9459a9fd23bea72b1e448a4ed8368928883b6319",
-    "sethop/web_server.py": "edd224f31b2483aa3824fbbcbde16d19888780cba089e5bb908e6243cc5d7f91"
+    "sethop/web/style.css": "95774283fe5b4c9d7473dda52f8ec07e504c4bc43f11ea2ece513db45ab92bab",
+    "sethop/web_server.py": "9db77dad8f4416d5d2e7fb10eb93a7a18d1794b6b58934dbf1e7c88d197f5c2a"
   },
   "schema": 1,
   "upstream": {

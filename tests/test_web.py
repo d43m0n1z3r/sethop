@@ -375,6 +375,24 @@ class WebDashboardTests(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn(str(ROOT), captured_env.get("PYTHONPATH", ""))
 
+    def test_persistent_web_token_and_hidden_css_rule(self) -> None:
+        import os
+        import stat
+        from sethop.web_server import WEB_DIR, _load_or_create_web_token
+
+        css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+        self.assertIn("[hidden] {\n  display: none !important;\n}", css)
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = make_paths(Path(td), platform="linux")
+            tok1 = _load_or_create_web_token(paths)
+            tok2 = _load_or_create_web_token(paths)
+            self.assertEqual(tok1, tok2)
+            self.assertGreaterEqual(len(tok1), 16)
+            if os.name != "nt":
+                mode = stat.S_IMODE((paths.state_dir / "web.token").stat().st_mode)
+                self.assertEqual(mode, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()
