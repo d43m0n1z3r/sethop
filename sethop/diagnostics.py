@@ -197,6 +197,29 @@ def check_firewall(
     elif any(v.get("state") == "permission_denied" for v in chain_info.values()):
         status = "warn"
         hint = "Configure exact allow-list entries with: sethop sudoers --write"
+    elif all(v.get("state") == "missing" for v in chain_info.values()):
+        # Check non-privileged keeper status and nftables presence before calling it a hard fail.
+        k_rc, k_out, _, k_err = _call_runner(
+            runner,
+            ["systemctl", "is-active", "opencode-unlimited-keeper.service"],
+            min(timeout, 3.0),
+        )
+        keeper_state = k_out.strip() if (not k_err and k_out.strip()) else ""
+        n_rc, n_out, _, n_err = _call_runner(runner, ["nft", "list", "tables"], min(timeout, 3.0))
+        has_nft = (not n_err and n_rc == 0 and bool(n_out.strip()))
+        chain_info["keeper_state"] = keeper_state or "unknown"
+        chain_info["nftables_detected"] = has_nft
+        if keeper_state and keeper_state != "active":
+            status = "warn"
+            parts.append(f"keeper: {keeper_state}")
+            hint = "Start services ([1]) if you expect leakguard rules in unlimited mode"
+        elif has_nft:
+            status = "warn"
+            parts.append("nftables active")
+            hint = "No OUC_LEAKGUARD iptables chain found; host uses nftables or proxy-only lane routing"
+        else:
+            status = "fail"
+            hint = "Verify leakguard rules are installed (restart opencode-unlimited-keeper if in unlimited mode)"
     elif any(v.get("state") in ("missing", "empty", "error") for v in chain_info.values()):
         status = "warn" if any(v.get("state") == "ok" for v in chain_info.values()) else "fail"
         hint = "Verify leakguard rules are installed (restart opencode-unlimited-keeper if in unlimited mode)"
@@ -407,11 +430,18 @@ def check_tls_reachability(
 
 
 def _default_endpoint_probe(endpoint: str, timeout: float) -> Optional[float]:
-    """Measure TCP connect latency (ms) to a candidate WARP endpoint."""
+    """Measure RTT (ms) to a candidate WARP endpoint IP.
+
+    WARP's port 2408 speaks UDP (WireGuard/MASQUE) and does not respond to TCP
+    SYN. When probing default port 2408, measure TCP :443 RTT to the exact same
+    Cloudflare edge IP so latency benchmarking works cross-platform without raw
+    sockets or false 0/N warnings.
+    """
     host, port = split_endpoint(endpoint)
+    probe_port = 443 if port == 2408 else port
     t0 = time.monotonic()
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with socket.create_connection((host, probe_port), timeout=timeout):
             return (time.monotonic() - t0) * 1000.0
     except OSError:
         return None
@@ -496,9 +526,9 @@ def benchmark_endpoints(
     if not reachable:
         return DiagnosticResult(
             name="endpoint_benchmark",
-            status="warn",
-            detail=f"0/{len(results)} candidate endpoints reachable via TCP probe",
-            hint="WARP uses UDP/QUIC primarily; if connected and healthy, keep the default endpoint",
+            status="skip",
+            detail=f"0/{len(results)} candidate endpoint IPs answered TCP probe",
+            hint="WARP uses UDP/QUIC primarily; keep the default endpoint if the tunnel is healthy",
             data={"candidates": results, "recommended": None, "apply_command": None},
         )
 

@@ -2,6 +2,13 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.6.5] - 2026-12-29
+
+### Fixed
+- `sethop/diagnostics.py`:
+  - `endpoint_benchmark`: probe TCP `:443` on default WARP `:2408` candidate IPs (since `:2408` speaks UDP and drops TCP SYN) and report `skip` rather than a noisy `warn` if no candidate responds.
+  - `check_firewall`: when `OUC_LEAKGUARD` is missing on Linux, check non-privileged `systemctl is-active opencode-unlimited-keeper.service` and `nft list tables` to distinguish inactive keeper / `nftables` hosts from a hard failure (zero new sudoers entries).
+
 ## [1.6.4] - 2026-12-29
 
 ### Fixed

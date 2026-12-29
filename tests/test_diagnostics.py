@@ -44,13 +44,44 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(call[-2:], ["-nL", "OUC_LEAKGUARD"])
                 self.assertEqual(call[1], "-n")
 
-            # Missing chain reported as fail.
-            missing_runner = MockRunner(
-                handler=lambda argv: (1, "", "iptables: No chain/target/match by that name.", None)
-            )
-            res_missing = check_firewall(paths, runner=missing_runner, env={"PATH": ""})
+            # Missing chain reported as fail when keeper is active and no nftables detected.
+            def _missing_handler(argv):
+                if argv[-2:] == ["-nL", "OUC_LEAKGUARD"]:
+                    return 1, "", "iptables: No chain/target/match by that name.", None
+                if argv[:2] == ["systemctl", "is-active"]:
+                    return 0, "active\n", "", None
+                return 1, "", "not found", None
+
+            res_missing = check_firewall(paths, runner=MockRunner(handler=_missing_handler), env={"PATH": ""})
             self.assertEqual(res_missing.status, "fail")
             self.assertEqual(res_missing.data["ipv4"]["state"], "missing")
+
+            # Missing chain with nftables active downgrades to warn with clear context.
+            def _nft_handler(argv):
+                if argv[-2:] == ["-nL", "OUC_LEAKGUARD"]:
+                    return 1, "", "iptables: No chain/target/match by that name.", None
+                if argv[:2] == ["systemctl", "is-active"]:
+                    return 0, "active\n", "", None
+                if argv[:3] == ["nft", "list", "tables"]:
+                    return 0, "table inet filter\n", "", None
+                return 1, "", "", None
+
+            res_nft = check_firewall(paths, runner=MockRunner(handler=_nft_handler), env={"PATH": ""})
+            self.assertEqual(res_nft.status, "warn")
+            self.assertTrue(res_nft.data["nftables_detected"])
+            self.assertIn("nftables", res_nft.detail)
+
+            # Missing chain with keeper inactive downgrades to warn.
+            def _inactive_handler(argv):
+                if argv[-2:] == ["-nL", "OUC_LEAKGUARD"]:
+                    return 1, "", "iptables: No chain/target/match by that name.", None
+                if argv[:2] == ["systemctl", "is-active"]:
+                    return 3, "inactive\n", "", None
+                return 1, "", "", None
+
+            res_inactive = check_firewall(paths, runner=MockRunner(handler=_inactive_handler), env={"PATH": ""})
+            self.assertEqual(res_inactive.status, "warn")
+            self.assertIn("keeper: inactive", res_inactive.detail)
 
             # Empty chain reported as fail.
             empty_out = (
@@ -177,6 +208,14 @@ class DiagnosticsTests(unittest.TestCase):
             res.data["apply_command"],
             "sudo warp-cli tunnel endpoint set 162.159.193.10:2408",
         )
+
+        # Unreachable candidate list skips cleanly instead of noisy warn.
+        res_none = benchmark_endpoints(
+            candidates=["162.159.192.1:2408"],
+            samples=1,
+            prober=lambda ep, timeout: None,
+        )
+        self.assertEqual(res_none.status, "skip")
 
         # Ensure sudoers rule NEVER includes `endpoint set` or wildcards.
         rule = build_sudoers_rule("alice", "/bin/systemctl", "/usr/bin/warp-cli", "/sbin/iptables", "/sbin/ip6tables")
