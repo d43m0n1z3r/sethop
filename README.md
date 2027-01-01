@@ -5,7 +5,7 @@
 **Cross-platform installer, mode switcher, and interactive terminal dashboard for [openhop](https://openhop.cfd).**
 
 <p>
-  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.9.1-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
+  <a href="#quick-start"><img alt="Release" src="https://img.shields.io/badge/version-v1.10.0-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-19191b?style=flat-square&labelColor=0f0f10&color=5fafd7" /></a>
   <a href="#interactive-dashboard"><img alt="Dashboard" src="https://img.shields.io/badge/dashboard-TUI%20%2B%20Pixel--Cyber%20Web-19191b?style=flat-square&labelColor=0f0f10&color=5fd787" /></a>
   <a href="#quick-start"><img alt="Stack" src="https://img.shields.io/badge/stack-Python%203.9%2B%20%C2%B7%20Bash%20%C2%B7%20PowerShell-19191b?style=flat-square&labelColor=0f0f10&color=7497b8" /></a>
@@ -65,7 +65,8 @@ Click or Tab/←→ · [a] stats · [o] output · [y] copy · [p] pause · [q] q
 
 | Area | What it does |
 | --- | --- |
-| **Automated Installers** | Detects `apt` (deb822 `.sources` + dynamic codename), `dnf`, `pacman`, `zypper`, Homebrew (`launchctl bootstrap/bootout`), and Windows MSI/user-local install (skips `WindowsApps` Python stub, registers `HKCU` uninstall entry); supports zero-`sudo` `--rootless` native `sethop-lane` shims |
+| **Automated Installers** | Detects `apt` (deb822 `.sources` + dynamic codename), `dnf`, `pacman`, `zypper`, Homebrew (`launchctl bootstrap/bootout`), and Windows MSI/user-local install (skips `WindowsApps` Python stub, registers `HKCU` uninstall entry); supports zero-`sudo` `--rootless` native `sethop-lane` shims and auto-enables OpenCode Desktop routing |
+| **OpenCode Desktop Integration** | Cross-platform loopback-safe launcher wrapping (`NO_PROXY=127.0.0.1,localhost,::1`) for Linux (XDG `.desktop`, Flatpak, AppImage), macOS (`OpenCode (sethop).app` with copied icon), and Windows (`.cmd`, windowless `.vbs`, Start Menu shortcut), plus managed `/sethop*` slash commands and CLI/TUI/Web controls |
 | **Pluggable Egress Pool & Proxy** | Pure-stdlib `sethop/backends.py` (WARP, HTTP `CONNECT`, RFC 1928/1929 SOCKS5 / `socks5h://`) + `sethop proxy` (`127.0.0.1:41987` `CONNECT` failover, zero MITM) + optional loopback reverse-proxy (`reverse_port`) for inline `429`/`403` retry with SSE pass-through |
 | **Cross-Platform Error Handling** | Unified `sethop/errors.py` (POSIX `errno` + Windows `winerror`), `safe_print` (`cp1252`/broken-pipe safe), CLI `--json` error envelopes, Web `apiFetch` timeout + `400`/`413`/`500` boundaries, and `Collector` probe isolation (`probe_errors`) |
 | **Interactive TUI** | Modular `sethop/dashboard/` terminal UI with mouse/keyboard, 4 themes, `NO_COLOR`, `/` log search, `F` follow-tail, `y` clipboard copy, analytics view, deep diagnostics view, report export, and masked sudo password popup (Linux/macOS) |
@@ -301,7 +302,7 @@ sethop toggle status
 
 ## CLI, Updates & Uninstall
 
-Version **`1.9.1`** ships a single unified Python CLI (`sethop` / `python3 -m sethop`, requiring Python **3.9+**; `sethop-dash` remains available as a backwards-compatible alias). The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
+Version **`1.10.0`** ships a single unified Python CLI (`sethop` / `python3 -m sethop`, requiring Python **3.9+**; `sethop-dash` remains available as a backwards-compatible alias). The TUI, web dashboard, toggle/uninstall wrappers, and installers all delegate to it.
 
 | Command | What it does |
 | --- | --- |
@@ -312,7 +313,8 @@ Version **`1.9.1`** ships a single unified Python CLI (`sethop` / `python3 -m se
 | `sethop status [--json]` | Show mode, installed sethop/openhop versions, and paths |
 | `sethop version [--json]` | Print sethop and pinned openhop versions |
 | `sethop verify [--json]` | Check installed files against the install manifest (integration-only in package mode) |
-| `sethop toggle <unlimited\|account\|status>` | Switch modes / inspect mode |
+| `sethop toggle <unlimited\|account\|status>` | Switch modes / inspect mode (auto-syncs OpenCode Desktop wrapper when installed) |
+| `sethop desktop [status\|enable\|disable\|launch\|restart\|commands]` | Integrate OpenCode Desktop with loopback-safe routing (`NO_PROXY=127.0.0.1,localhost,::1`) and `/sethop*` slash commands |
 | `sethop config <show\|validate> [--effective] [--profile NAME] [--json]` | Inspect merged effective config (secrets redacted) or validate `config.toml` |
 | `sethop history [--limit N] [--type TYPE] [--json]` | Inspect recorded JSONL events |
 | `sethop stats [--json]` | Show hop duration median/p95/rate, quota-hit trends, burnt blocks & reset countdown |
@@ -421,7 +423,7 @@ systemctl --user restart opencode-unlimited-guard.service
 opencode-unlimited-doctor
 ```
 
-The generated file is headed `# Managed by sethop 1.9.1` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
+The generated file is headed `# Managed by sethop 1.10.0` and lists only the exact `systemctl`, `warp-cli`, `iptables`, and `ip6tables` commands the guard/keeper/doctor need — no `warp-cli *` wildcard and no `endpoint set`. `sethop sudoers` without `--write` prints the rule; add `--dry-run` to preview installation.
 
 **Handle exhausted `/64` blocks** — *When `sethop` shows many burnt blocks before the ~`01:05 UTC` daily reset.*
 
@@ -492,7 +494,7 @@ python3 scripts/generate_release.py --check
 
 ## Documentation
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.9.1`
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history from `v1.0.0` to `v1.10.0`
 - **[docs/README.md](docs/README.md)** — Full user guide and platform setup instructions
 - **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)** — Technical architecture, config schema, security notes, and troubleshooting
 

@@ -159,6 +159,11 @@ class Snapshot:
     pool_total: int = 0
     active_endpoint: str = ""
     proxy_daemon_running: bool = False
+    desktop_installed: bool = False
+    desktop_wrapped: bool = False
+    desktop_running: bool = False
+    desktop_commands: bool = False
+    desktop_detail: str = ""
     probe_errors: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -213,6 +218,13 @@ class Snapshot:
                 "pool_total": self.pool_total,
                 "active_endpoint": self.active_endpoint,
                 "proxy_daemon_running": self.proxy_daemon_running,
+            },
+            "desktop": {
+                "installed": self.desktop_installed,
+                "wrapped": self.desktop_wrapped,
+                "running": self.desktop_running,
+                "commands_installed": self.desktop_commands,
+                "detail": self.desktop_detail,
             },
         }
 
@@ -462,13 +474,28 @@ class Collector:
             self.paths.platform,
             resolved.guard_state_file,
         )
+        log_dirs: List[Path] = []
+        if resolved.opencode_log_dir is not None:
+            log_dirs.append(resolved.opencode_log_dir)
+        for d in self.paths.opencode_log_dirs:
+            if d not in log_dirs:
+                log_dirs.append(d)
         fut_logs = self._executor.submit(
             self.log_scanner.scan,
-            resolved.opencode_log_dir,
+            log_dirs,
         )
 
         from .core import detect_shim_kind
+        from .desktop import DesktopInfo, detect_desktop
         from .proxy import proxy_daemon_status
+
+        fut_desktop = self._executor.submit(
+            detect_desktop,
+            self.paths,
+            env=self.env,
+            check_running=False,
+            config=self.config,
+        )
 
         backend_name = str(self.config.get("router", "backend", "warp") or "warp").lower()
         include_warp = bool(self.config.get("pool", "include_warp", True))
@@ -530,6 +557,11 @@ class Collector:
             fut_logs,
             LogScanResult(log_file=None, events=[], total_hits=self.quota_hit_count, last_quota_hit=self.last_quota_hit, last_quota_ts=self.last_quota_ts, tail_lines=self.log_tail_lines),
             "log_scan",
+        )
+        desktop_info: DesktopInfo = _safe_future(
+            fut_desktop,
+            DesktopInfo(platform=self.paths.platform, detail="probe error"),
+            "desktop",
         )
         if fut_svc_list:
             services: List[ServiceInfo] = []
@@ -764,6 +796,11 @@ class Collector:
                 pool_total=pool_total,
                 active_endpoint=active_endpoint,
                 proxy_daemon_running=proxy_daemon_running,
+                desktop_installed=desktop_info.installed,
+                desktop_wrapped=desktop_info.wrapped,
+                desktop_running=desktop_info.running,
+                desktop_commands=desktop_info.commands_installed,
+                desktop_detail=desktop_info.detail,
                 probe_errors=probe_errors,
             )
             self.last_snapshot = snap

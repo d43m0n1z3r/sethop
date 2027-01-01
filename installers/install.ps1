@@ -87,7 +87,7 @@ $shareDir = "$env:LOCALAPPDATA\sethop"
 $openhopExe = "$shareDir\openhop.exe"
 $repoRawBase = if ($env:SETHOP_RELEASE_BASE) { $env:SETHOP_RELEASE_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/d43m0n1z3r/sethop/main" }
 $openhopUrl = "https://openhop.cfd/download/openhop.exe"
-$SethopReleaseJsonSha256 = "159027fcf922ed0c5fe0b809665b17835b2e95dd47781239e8683c6ca9b15d8f"
+$SethopReleaseJsonSha256 = "4f8da143f05fe7bc0e030f1453347c54da31736e65bdf62d37a40650f8990b86"
 
 $isRootless = $Rootless -or ($Backend -eq "proxy")
 if ($isRootless -and -not $Backend) { $Backend = "proxy" }
@@ -302,6 +302,9 @@ if ($skipRouting) {
         $env:SETHOP_ROOTLESS = "1"
         if ($Proxy) { $env:SETHOP_PROXY_URL = $Proxy }
         Invoke-SethopModule $shareDir @("toggle", "unlimited") | Out-Null
+        if ((Invoke-SethopModule $shareDir @("desktop", "enable")) -eq 0) {
+            Write-Ok "OpenCode Desktop routing & slash commands enabled"
+        }
         Write-Box "Setup complete  ·  rootless mode" "No Admin required — run sethop to monitor"
     } else {
         Write-Step "2/2" "Installing sethop (no routing)"
@@ -393,6 +396,9 @@ Write-Step "4/5" "Installing sethop CLI & dashboard"
 
 Install-SethopFiles $source
 Register-SethopUninstallEntry $source.Version $shareDir
+if ((Invoke-SethopModule $shareDir @("desktop", "enable")) -eq 0) {
+    Write-Ok "OpenCode Desktop routing & slash commands enabled"
+}
 if (Test-Path $openhopExe) {
     Invoke-SethopModule $shareDir @("manifest-add-file", "--path", $openhopExe, "--kind", "upstream-exe") | Out-Null
 }
@@ -447,6 +453,7 @@ Write-Host "    sethop                   " -ForegroundColor Cyan -NoNewline; Wri
 Write-Host "    sethop web --open        " -ForegroundColor Cyan -NoNewline; Write-Host "open background pixel-cyber web dashboard" -ForegroundColor Gray
 Write-Host "    sethop hop               " -ForegroundColor Cyan -NoNewline; Write-Host "force a fresh verified IP now" -ForegroundColor Gray
 Write-Host "    sethop status            " -ForegroundColor Cyan -NoNewline; Write-Host "show mode, version and install health" -ForegroundColor Gray
+Write-Host "    sethop desktop status    " -ForegroundColor Cyan -NoNewline; Write-Host "show OpenCode Desktop routing & commands" -ForegroundColor Gray
 Write-Host "    sethop update            " -ForegroundColor Cyan -NoNewline; Write-Host "verify and install the latest sethop" -ForegroundColor Gray
 Write-Host "    sethop uninstall         " -ForegroundColor Cyan -NoNewline; Write-Host "remove sethop and restore opencode" -ForegroundColor Gray
 Write-Host "    openhop.exe --doctor     " -ForegroundColor Cyan -NoNewline; Write-Host "run health diagnostics" -ForegroundColor Gray

@@ -184,6 +184,10 @@ class Dashboard:
         self.rootless = False
         self.pool_healthy = 0
         self.pool_total = 0
+        self.desktop_installed = False
+        self.desktop_wrapped = False
+        self.desktop_commands = False
+        self.desktop_detail = ""
         self.egress_ip = ""
         self.egress_meta = ""
         self.egress_latency_ms: Optional[int] = None
@@ -311,6 +315,10 @@ class Dashboard:
             self.rootless = bool(getattr(snap, "rootless", False))
             self.pool_healthy = int(getattr(snap, "pool_healthy", 0) or 0)
             self.pool_total = int(getattr(snap, "pool_total", 0) or 0)
+            self.desktop_installed = bool(getattr(snap, "desktop_installed", False))
+            self.desktop_wrapped = bool(getattr(snap, "desktop_wrapped", False))
+            self.desktop_commands = bool(getattr(snap, "desktop_commands", False))
+            self.desktop_detail = str(getattr(snap, "desktop_detail", "") or "")
             self.egress_ip = snap.egress_ip
             self.egress_meta = snap.egress_meta
             self.egress_latency_ms = snap.egress_latency_ms
@@ -346,6 +354,11 @@ class Dashboard:
             self.rootless = bool(be.get("rootless", False))
             self.pool_healthy = int(be.get("pool_healthy", 0) or 0)
             self.pool_total = int(be.get("pool_total", 0) or 0)
+            dk = data.get("desktop") if isinstance(data.get("desktop"), dict) else {}
+            self.desktop_installed = bool(dk.get("installed", False))
+            self.desktop_wrapped = bool(dk.get("wrapped", False))
+            self.desktop_commands = bool(dk.get("commands_installed", False))
+            self.desktop_detail = str(dk.get("detail", "") or "")
             self.egress_ip = str(warp.get("egress_ip", ""))
             self.egress_meta = str(warp.get("egress_meta", ""))
             self.egress_latency_ms = warp.get("egress_latency_ms")
@@ -426,6 +439,10 @@ class Dashboard:
             rootless=self.rootless,
             pool_healthy=self.pool_healthy,
             pool_total=self.pool_total,
+            desktop_installed=self.desktop_installed,
+            desktop_wrapped=self.desktop_wrapped,
+            desktop_commands=self.desktop_commands,
+            desktop_detail=self.desktop_detail,
             egress_ip=self.egress_ip,
             egress_meta=self.egress_meta,
             egress_latency_ms=self.egress_latency_ms,

@@ -143,6 +143,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "release_base_url": "",
         "check_on_start": False,
     },
+    "desktop": {
+        "enabled": True,
+        "binary_path": "",
+        "install_commands": True,
+        "auto_restart_on_toggle": False,
+    },
 }
 
 KNOWN_SECTIONS = frozenset(DEFAULT_CONFIG.keys()) | frozenset({"profiles"})
@@ -597,6 +603,12 @@ def _validate_section_types(
     # updates
     check_str("updates", "release_base_url")
     check_bool("updates", "check_on_start")
+
+    # desktop
+    check_bool("desktop", "enabled")
+    check_str("desktop", "binary_path")
+    check_bool("desktop", "install_commands")
+    check_bool("desktop", "auto_restart_on_toggle")
 
 
 def _warn_unknown_keys(

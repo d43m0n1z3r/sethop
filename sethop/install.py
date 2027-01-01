@@ -61,6 +61,9 @@ MANAGED_KINDS = {
     "toggle",
     "uninstall",
     "opencode-shim",
+    "desktop-launcher",
+    "desktop-entry",
+    "opencode-command",
 }
 DASHBOARD_KINDS = {"dashboard", "dashboard-launcher"}
 

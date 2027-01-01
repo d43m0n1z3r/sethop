@@ -189,6 +189,28 @@
     $("#svc-mode").innerHTML = `<span class="${pillClass(snap.mode)}">${esc(snap.mode || "unknown")}</span>`;
     $("#svc-mode-detail").textContent = snap.mode_detail || "";
 
+    const desk = snap.desktop || {};
+    const deskRow = $("#svc-desktop-row");
+    if (deskRow) {
+      deskRow.hidden = !desk.installed;
+      if (desk.installed) {
+        const dState = desk.wrapped ? "active" : (snap.mode === "unlimited" ? "warn" : "inactive");
+        const dLabel = desk.wrapped ? "routed" : "direct";
+        $("#svc-desktop").innerHTML = `<span class="${pillClass(dState)}">${esc(dLabel)}</span>`;
+        $("#svc-desktop-detail").textContent = desk.commands_installed ? "slash cmds" : (desk.detail || "");
+      }
+    }
+    const deskBtn = $("#btn-desktop-toggle");
+    if (deskBtn) {
+      if (desk.wrapped) {
+        deskBtn.textContent = "desktop unroute";
+        deskBtn.dataset.action = "desktop_disable";
+      } else {
+        deskBtn.textContent = "desktop route";
+        deskBtn.dataset.action = "desktop_enable";
+      }
+    }
+
     // Telemetry
     const rots = Math.max(Number(tel.rotation_count || 0), Number(tel.guard_hops || 0));
     $("#stat-rotations").textContent = String(rots);

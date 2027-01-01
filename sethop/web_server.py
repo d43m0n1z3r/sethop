@@ -431,6 +431,14 @@ class WebDashboardState:
             return self._action_guard_start()
         if name == "guard_stop":
             return self._action_guard_stop()
+        if name == "desktop_enable":
+            return self._action_desktop("enable")
+        if name == "desktop_disable":
+            return self._action_desktop("disable")
+        if name == "desktop_launch":
+            return self._action_desktop("launch")
+        if name == "desktop_restart":
+            return self._action_desktop("restart")
         if name == "theme":
             chosen = str(data.get("theme", "dark")).lower()
             if chosen in ("dark", "light", "high-contrast", "mono"):
@@ -846,6 +854,64 @@ class WebDashboardState:
             self._notify_change()
 
         ok, msg = self._run_async("Stopping native guard", task)
+        return ok, {"ok": ok, "message": msg}
+
+    def _action_desktop(self, sub_action: str) -> Tuple[bool, Dict[str, Any]]:
+        from .desktop import disable_desktop, enable_desktop, launch_desktop, restart_desktop
+        from .manifest import load_manifest, save_manifest
+
+        label_map = {
+            "enable": "Enabling Desktop routing",
+            "disable": "Disabling Desktop routing",
+            "launch": "Launching OpenCode Desktop",
+            "restart": "Restarting OpenCode Desktop",
+        }
+
+        def task() -> None:
+            t0 = time.monotonic()
+            manifest = load_manifest(self.paths)
+            if sub_action == "enable":
+                proxy_url = str(self.config.get("router", "proxy_url", "") or "").strip() or None
+                install_cmds = bool(self.config.get("desktop", "install_commands", True))
+                ok_d, msg_out = enable_desktop(
+                    self.paths,
+                    manifest,
+                    proxy_url=proxy_url,
+                    install_commands=install_cmds,
+                    runner=self.collector.runner,
+                    config=self.config,
+                )
+                if ok_d:
+                    save_manifest(self.paths, manifest)
+            elif sub_action == "disable":
+                ok_d, msg_out = disable_desktop(
+                    self.paths,
+                    manifest,
+                    keep_commands=True,
+                    runner=self.collector.runner,
+                )
+                if ok_d:
+                    save_manifest(self.paths, manifest)
+            elif sub_action == "launch":
+                ok_d, msg_out = launch_desktop(
+                    self.paths,
+                    runner=self.collector.runner,
+                    config=self.config,
+                )
+            else:
+                ok_d, msg_out = restart_desktop(
+                    self.paths,
+                    runner=self.collector.runner,
+                    config=self.config,
+                )
+            dur = time.monotonic() - t0
+            self._record_command(f"Desktop {sub_action}", f"sethop desktop {sub_action}", 0 if ok_d else 1, msg_out, dur)
+            lvl = "ok" if ok_d else "error"
+            self.add_activity(lvl, msg_out)
+            self.set_status(msg_out, lvl)
+            self.refresh_now(force_egress=False)
+
+        ok, msg = self._run_async(label_map.get(sub_action, "Desktop action"), task)
         return ok, {"ok": ok, "message": msg}
 
     def close(self) -> None:

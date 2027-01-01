@@ -516,12 +516,20 @@ def find_real_opencode_binary(paths: Paths, env: Optional[Mapping[str, str]] = N
                 head = fh.read(4096)
         except OSError:
             continue
-        if b"zen-lane.sh" in head:
+        if b"zen-lane.sh" in head or b"sethop-lane" in head:
             continue
         if b"openhop" in head and (
             head.startswith(b"#!") or (is_windows and cand.lower().endswith((".cmd", ".bat")))
         ):
             continue
+        if not is_windows:
+            try:
+                from .desktop import is_desktop_gui_binary
+
+                if is_desktop_gui_binary(cand, paths, env=env_map):
+                    continue
+            except Exception:
+                pass
         return cand
     return None
 
@@ -1126,7 +1134,13 @@ class NativeGuard:
 
     def _tick_inner(self) -> Dict[str, Any]:
         resolved = resolve_runtime_paths(self.paths)
-        log_res = self.scanner.scan(resolved.opencode_log_dir)
+        log_dirs: List[Path] = []
+        if resolved.opencode_log_dir is not None:
+            log_dirs.append(resolved.opencode_log_dir)
+        for d in self.paths.opencode_log_dirs:
+            if d not in log_dirs:
+                log_dirs.append(d)
+        log_res = self.scanner.scan(log_dirs)
         # Skip initial seed events on startup so historical hits don't trigger immediate hops.
         events = [] if log_res.seeded else log_res.events
         if not events:

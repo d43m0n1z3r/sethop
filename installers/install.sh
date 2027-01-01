@@ -223,7 +223,7 @@ init_install_log() {
 REPO_RAW_BASE="${SETHOP_RELEASE_BASE:-https://raw.githubusercontent.com/d43m0n1z3r/sethop/main}"
 DASHBOARD_DIR="$SHARE_DIR"
 BIN_DIR="$HOME/.local/bin"
-SETHOP_RELEASE_JSON_SHA256="159027fcf922ed0c5fe0b809665b17835b2e95dd47781239e8683c6ca9b15d8f"
+SETHOP_RELEASE_JSON_SHA256="4f8da143f05fe7bc0e030f1453347c54da31736e65bdf62d37a40650f8990b86"
 
 SOURCE_DIR=""
 TMP_PATHS=()
@@ -521,6 +521,9 @@ if [ "$INSTALL_ROUTING" = false ]; then
             SETHOP_BACKEND="${BACKEND:-proxy}" SETHOP_ROOTLESS=1 sethop_cli toggle unlimited \
                 || warn "Native shim could not be activated automatically — run: sethop toggle unlimited"
         fi
+        if sethop_cli desktop enable >/dev/null 2>&1; then
+            ok "OpenCode Desktop routing & slash commands enabled"
+        fi
         box "Setup complete  ·  rootless mode" "Zero sudo — run sethop to monitor & control"
     else
         step "2/2" "Installing sethop (no routing)"
@@ -679,6 +682,10 @@ else
     warn "Lane shim not found at $BIN_DIR/opencode"
 fi
 
+if sethop_cli desktop enable >/dev/null 2>&1; then
+    ok "OpenCode Desktop routing & slash commands enabled"
+fi
+
 trace="$(curl -fsS --max-time 6 --proxy http://127.0.0.1:40000 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
 egress_ip="$(printf '%s\n' "$trace" | awk -F= '/^ip=/{print $2}')"
 warp_state="$(printf '%s\n' "$trace" | awk -F= '/^warp=/{print $2}')"
@@ -697,6 +704,7 @@ printf "    %bopencode%b                     launch OpenCode through openhop\n" 
 printf "    %bsethop%b                       open interactive TUI (or sethop dash)\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop web --open%b            open background pixel-cyber web dashboard\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop status%b                show mode, version and install health\n" "$C_ACCENT" "$C_RESET"
+printf "    %bsethop desktop status%b        show OpenCode Desktop routing & commands\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop hop%b                   force a fresh verified IP now\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop toggle account%b        switch between unlimited and direct mode\n" "$C_ACCENT" "$C_RESET"
 printf "    %bsethop update%b                verify and install the latest sethop\n" "$C_ACCENT" "$C_RESET"

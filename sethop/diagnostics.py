@@ -634,6 +634,42 @@ def apply_endpoint_interactive(
     return True, f"WARP endpoint set to {endpoint}"
 
 
+def check_desktop(
+    paths: Paths,
+    *,
+    mode: str = "",
+    env: Optional[Mapping[str, str]] = None,
+    config: Any = None,
+    runner: RunnerFn = run_cmd,
+) -> DiagnosticResult:
+    """Inspect OpenCode Desktop installation, proxy wrapper, and slash commands."""
+    from .desktop import detect_desktop
+
+    info = detect_desktop(paths, env=env, runner=runner, check_running=False, config=config)
+    if not info.installed:
+        return DiagnosticResult(
+            name="desktop",
+            status="skip",
+            detail="OpenCode Desktop not installed",
+            data=info.to_dict(),
+        )
+    if mode == "unlimited" and not info.wrapped:
+        return DiagnosticResult(
+            name="desktop",
+            status="warn",
+            detail=f"OpenCode Desktop installed but not routed ({info.binary_path or 'unknown'})",
+            hint="Run `sethop desktop enable` to route OpenCode Desktop through sethop",
+            data=info.to_dict(),
+        )
+    cmds_note = "slash commands installed" if info.commands_installed else "no slash commands"
+    return DiagnosticResult(
+        name="desktop",
+        status="ok",
+        detail=f"{info.detail} ({cmds_note})",
+        data=info.to_dict(),
+    )
+
+
 def run_diagnostics(
     paths: Paths,
     proxy_host: str = "127.0.0.1",
@@ -647,6 +683,8 @@ def run_diagnostics(
     endpoint_prober: Optional[Callable[[str, float], Optional[float]]] = None,
     env: Optional[Mapping[str, str]] = None,
     warp_mode: str = "",
+    mode: str = "",
+    config: Any = None,
 ) -> Dict[str, Any]:
     """Run all read-only diagnostic checks and return a structured report dict."""
     checks: List[DiagnosticResult] = [
@@ -663,6 +701,7 @@ def run_diagnostics(
             timeout=timeout,
             tls_prober=tls_prober,
         ),
+        check_desktop(paths, mode=mode, env=env, config=config, runner=runner),
     ]
     if include_endpoints:
         checks.append(
@@ -697,6 +736,7 @@ __all__ = [
     "DiagnosticResult",
     "apply_endpoint_interactive",
     "benchmark_endpoints",
+    "check_desktop",
     "check_dns_ipv6_leak",
     "check_firewall",
     "check_tls_reachability",

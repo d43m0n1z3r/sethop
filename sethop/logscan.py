@@ -105,6 +105,32 @@ def find_latest_log(log_dir: Optional[Path]) -> Optional[Path]:
     return max(candidates, key=_mtime)
 
 
+def find_latest_log_in_dirs(log_dirs: Sequence[Path]) -> Optional[Path]:
+    """Pick the most recently modified candidate log file across directories."""
+    seen: set[str] = set()
+    candidates: List[Path] = []
+    for d in log_dirs:
+        if d is None:
+            continue
+        found = find_latest_log(d)
+        if found is None:
+            continue
+        key = str(found)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(found)
+    if not candidates:
+        return None
+
+    def _mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return -1.0
+
+    return max(candidates, key=_mtime)
+
+
 @dataclass
 class QuotaHitEvent:
     source: str
@@ -231,8 +257,20 @@ class LogScanner:
         except OSError:
             pass
 
-    def scan(self, log_dir: Optional[Path]) -> LogScanResult:
-        log_file = self._log_finder(log_dir)
+    def scan(self, log_dir: Optional[Any]) -> LogScanResult:
+        if isinstance(log_dir, (list, tuple)):
+            if self._log_finder is find_latest_log:
+                log_file = find_latest_log_in_dirs(log_dir)
+            else:
+                found: Optional[Path] = None
+                for d in log_dir:
+                    cand = self._log_finder(d)
+                    if cand is not None:
+                        found = cand
+                        break
+                log_file = found
+        else:
+            log_file = self._log_finder(log_dir)
         if log_file is None:
             return LogScanResult(
                 log_file=None,

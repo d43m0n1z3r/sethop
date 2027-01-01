@@ -160,11 +160,18 @@ def detect_mode(paths: Paths) -> Tuple[str, str]:
 def write_proxy_env(paths: Paths, proxy_url: str, no_proxy: str = "127.0.0.1,localhost,::1") -> Path:
     """Atomically persist proxy environment variables for the native lane shim."""
     env_file = paths.proxy_env_file
-    content = (
-        "# Managed by sethop (native lane shim proxy environment)\n"
-        f"SETHOP_PROXY_URL={shlex.quote(proxy_url)}\n"
-        f"SETHOP_NO_PROXY={shlex.quote(no_proxy)}\n"
-    )
+    if paths.platform == "windows":
+        content = (
+            "# Managed by sethop (native lane shim proxy environment)\r\n"
+            f"SETHOP_PROXY_URL={proxy_url}\r\n"
+            f"SETHOP_NO_PROXY={no_proxy}\r\n"
+        )
+    else:
+        content = (
+            "# Managed by sethop (native lane shim proxy environment)\n"
+            f"SETHOP_PROXY_URL={shlex.quote(proxy_url)}\n"
+            f"SETHOP_NO_PROXY={shlex.quote(no_proxy)}\n"
+        )
     atomic_write_text(env_file, content, mode=0o600 if os.name != "nt" else None)
     return env_file
 

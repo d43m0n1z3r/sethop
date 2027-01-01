@@ -84,6 +84,10 @@ class RenderState:
     rootless: bool = False
     pool_healthy: int = 0
     pool_total: int = 0
+    desktop_installed: bool = False
+    desktop_wrapped: bool = False
+    desktop_commands: bool = False
+    desktop_detail: str = ""
     egress_ip: str = ""
     egress_meta: str = ""
     egress_latency_ms: Optional[int] = None
@@ -289,6 +293,18 @@ def render_services_panel(s: RenderState, width: int, height: int) -> List[str]:
     if note_w >= 11 and s.mode_detail:
         mode_line += st(truncate_ansi(s.mode_detail, note_w), "fg_muted")
     body.append(mode_line)
+
+    if s.desktop_installed:
+        if s.desktop_wrapped:
+            desk_badge = st("● Routed", "ok")
+        elif s.mode == "unlimited":
+            desk_badge = st("◐ Unwrapped", "warn")
+        else:
+            desk_badge = st("○ Direct", "fg_sec")
+        desk_line = pad_ansi(st("Desktop", "fg_sec"), lbl_w) + pad_ansi(desk_badge, state_w)
+        if note_w >= 11 and s.desktop_commands:
+            desk_line += st(truncate_ansi("slash cmds", note_w), "fg_muted")
+        body.append(desk_line)
 
     active_n = sum(1 for svc in s.services if svc.state == "active")
     meta = st(f"{active_n}/{len(s.services)} up", "fg_muted") if s.services else ""

@@ -91,6 +91,11 @@
               <span id="svc-mode">—</span>
               <span id="svc-mode-detail" class="muted"></span>
             </div>
+            <div class="services-footer" id="svc-desktop-row" hidden>
+              <span class="kv-label">desktop</span>
+              <span id="svc-desktop">—</span>
+              <span id="svc-desktop-detail" class="muted"></span>
+            </div>
           </article>
         </div>
 
@@ -141,6 +146,8 @@
             <button type="button" class="btn" data-action="fix_proxy">fix proxy</button>
             <button type="button" class="btn" data-action="start_services">start svc</button>
             <button type="button" class="btn btn-danger" data-confirm="Stop openhop background services?" data-action="stop_services">stop svc</button>
+            <button type="button" class="btn" id="btn-desktop-toggle" data-action="desktop_enable">desktop route</button>
+            <button type="button" class="btn" data-action="desktop_restart">desktop restart</button>
             <button type="button" class="btn" data-action="refresh">refresh</button>
             <a class="btn" id="btn-download-report" href="/api/report/download?redact_ips=partial">export report</a>
           </div>

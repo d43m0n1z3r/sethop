@@ -327,7 +327,7 @@ class DiagnosticsTests(unittest.TestCase):
                     env={"PATH": ""},
                 )
                 self.assertEqual(report["overall"], "ok")
-                self.assertEqual(len(report["checks"]), 4)
+                self.assertEqual(len(report["checks"]), 5)
         finally:
             srv.shutdown()
             srv.server_close()

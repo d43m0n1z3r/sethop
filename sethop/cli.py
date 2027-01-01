@@ -151,12 +151,15 @@ def _effective_router_mode(paths: Paths, env: Optional[Mapping[str, str]] = None
 
 
 def status_data(paths: Paths) -> Dict[str, Any]:
+    from .desktop import detect_desktop
+
     manifest = load_manifest(paths)
     mode, detail = detect_mode(paths)
     if paths.platform == "windows":
         mode, detail = _windows_status(paths)
     backend, rootless, _ = _effective_router_mode(paths)
     upstream = manifest.get("upstream") or {}
+    desktop_info = detect_desktop(paths, check_running=False)
     return {
         "sethop_version": __version__,
         "platform": paths.platform,
@@ -172,6 +175,7 @@ def status_data(paths: Paths) -> Dict[str, Any]:
         "manifest": str(paths.manifest_file),
         "share_dir": str(paths.share_dir),
         "cli_launcher": str(paths.cli_launcher),
+        "desktop": desktop_info.to_dict(),
     }
 
 
@@ -209,6 +213,9 @@ def cmd_status(
         return 0
     heading(f"sethop {__version__}", f"platform: {paths.platform}")
     info(f"mode: {data['mode']} ({data['mode_detail']})")
+    desk = data.get("desktop") or {}
+    if desk.get("installed"):
+        info(f"desktop: {desk.get('detail', 'installed')}")
     if data["installed"]:
         ok(f"installed: sethop {data['installed_version'] or 'unknown'} -> {paths.share_dir}")
     else:
@@ -309,6 +316,7 @@ def _toggle_unlimited_posix(
         svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
         if svc_count > 0:
             ok(svc_msg)
+        _sync_desktop_on_toggle(paths, cfg, manifest, unlimited=True, proxy_url=proxy_url, runner=runner, env=env, dry_run=dry_run)
         heading("Unlimited mode active (rootless)", "Zero sudo — run opencode normally")
         return 0
 
@@ -411,6 +419,7 @@ def _toggle_unlimited_posix(
     svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
     if svc_count > 0:
         ok(svc_msg)
+    _sync_desktop_on_toggle(paths, cfg, manifest, unlimited=True, proxy_url=proxy_url, runner=runner, env=env, dry_run=dry_run)
 
     heading("Unlimited mode active", "Run opencode normally — auto-rotation is enabled")
     return 0
@@ -496,9 +505,80 @@ def _toggle_account_posix(
     svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
     if svc_count > 0:
         ok(svc_msg)
+    cfg = load_config(paths=paths, env=env)
+    _sync_desktop_on_toggle(paths, cfg, manifest, unlimited=False, proxy_url=None, runner=runner, env=env, dry_run=dry_run)
 
     heading("Account mode active", "opencode now connects directly without routing")
     return 0
+
+
+def _sync_desktop_on_toggle(
+    paths: Paths,
+    cfg: Any,
+    manifest: Optional[Dict[str, Any]],
+    *,
+    unlimited: bool,
+    proxy_url: Optional[str],
+    runner: Optional[Callable[..., Tuple]],
+    env: Mapping[str, str],
+    dry_run: bool,
+) -> None:
+    """Keep OpenCode Desktop wrapper in sync during `sethop toggle`."""
+    from .desktop import detect_desktop, disable_desktop, enable_desktop, restart_desktop
+
+    info_d = detect_desktop(paths, env=env, runner=runner, check_running=not dry_run, config=cfg)
+    if not info_d.installed:
+        return
+    if unlimited:
+        if not bool(cfg.get("desktop", "enabled", True)):
+            return
+        ok_d, msg_d = enable_desktop(
+            paths,
+            manifest,
+            proxy_url=proxy_url,
+            install_commands=bool(cfg.get("desktop", "install_commands", True)),
+            dry_run=dry_run,
+            env=env,
+            runner=runner or run_cmd,
+            config=cfg,
+        )
+        if ok_d:
+            if dry_run:
+                say(msg_d)
+            else:
+                ok(msg_d)
+                if manifest is not None:
+                    save_manifest(paths, manifest)
+        else:
+            warn(msg_d)
+    else:
+        if not info_d.wrapped:
+            return
+        ok_d, msg_d = disable_desktop(
+            paths,
+            manifest,
+            keep_commands=True,
+            dry_run=dry_run,
+            env=env,
+            runner=runner or run_cmd,
+        )
+        if ok_d:
+            say(msg_d) if dry_run else ok(msg_d)
+        else:
+            warn(msg_d)
+
+    if not dry_run and info_d.running:
+        if bool(cfg.get("desktop", "auto_restart_on_toggle", False)):
+            ok_r, msg_r = restart_desktop(
+                paths,
+                routed=unlimited,
+                runner=runner or run_cmd,
+                env=env,
+                config=cfg,
+            )
+            ok(msg_r) if ok_r else warn(msg_r)
+        else:
+            info("OpenCode Desktop is running — restart to apply new mode: sethop desktop restart")
 
 
 def _toggle_windows(
@@ -524,6 +604,8 @@ def _toggle_windows(
             svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
             if svc_count > 0:
                 ok(svc_msg)
+            cfg_w = load_config(paths=paths, env=env)
+            _sync_desktop_on_toggle(paths, cfg_w, load_manifest(paths), unlimited=True, proxy_url=proxy_url, runner=runner, env=env, dry_run=dry_run)
             heading("Unlimited mode active", "Use OpenCode normally — proxy shim enabled")
             return 0
         heading("sethop · switching to unlimited mode", "WARP + openhop + automatic rotation")
@@ -553,6 +635,8 @@ def _toggle_windows(
         svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
         if svc_count > 0:
             ok(svc_msg)
+        cfg_w = load_config(paths=paths, env=env)
+        _sync_desktop_on_toggle(paths, cfg_w, load_manifest(paths), unlimited=True, proxy_url=proxy_url, runner=runner, env=env, dry_run=dry_run)
         heading("Unlimited mode active", "Use OpenCode normally — auto-rotation is enabled")
         return 0
     if mode == "account":
@@ -582,6 +666,8 @@ def _toggle_windows(
         svc_count, svc_msg = stop_opencode_service(paths, runner=runner or run_cmd, env=env, dry_run=dry_run)
         if svc_count > 0:
             ok(svc_msg)
+        cfg_w = load_config(paths=paths, env=env)
+        _sync_desktop_on_toggle(paths, cfg_w, load_manifest(paths), unlimited=False, proxy_url=None, runner=runner, env=env, dry_run=dry_run)
         heading("Account mode active", "OpenCode now connects directly without routing")
         return 0
     bad(f"Invalid mode: {mode} (use 'unlimited', 'account', or 'status')")
@@ -1452,6 +1538,138 @@ def _dash_argv_from_args(args: argparse.Namespace) -> List[str]:
     return dash_argv
 
 
+def cmd_desktop(
+    paths: Paths,
+    action: str = "status",
+    *,
+    install_commands: bool = True,
+    remove_commands: bool = False,
+    routed: Optional[bool] = None,
+    dry_run: bool = False,
+    as_json: bool = False,
+    config_path: Optional[Path] = None,
+    profile: Optional[str] = None,
+    runner: Optional[Callable[..., Tuple]] = None,
+    env: Optional[Mapping[str, str]] = None,
+    popen_fn: Optional[Callable[..., Any]] = None,
+) -> int:
+    from .desktop import (
+        detect_desktop,
+        disable_desktop,
+        enable_desktop,
+        install_opencode_commands,
+        launch_desktop,
+        remove_opencode_commands,
+        restart_desktop,
+    )
+
+    env_map = dict(os.environ if env is None else env)
+    cfg = load_config(paths=paths, config_path=config_path, profile=profile, env=env_map)
+
+    if action == "status":
+        d_info = detect_desktop(paths, env=env_map, runner=runner, check_running=True, config=cfg)
+        payload = d_info.to_dict()
+        if as_json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        heading("sethop desktop", f"platform: {paths.platform}")
+        info(f"installed: {d_info.installed}")
+        if d_info.binary_path:
+            info(f"binary: {d_info.binary_path}")
+        info(f"routing: {d_info.detail}")
+        if d_info.launcher_path:
+            info(f"launcher: {d_info.launcher_path}")
+        info(f"slash commands: {'installed' if d_info.commands_installed else 'not installed'} ({d_info.commands_dir})")
+        return 0
+
+    if action == "enable":
+        _, _, proxy_url = _effective_router_mode(paths, env_map)
+        manifest = load_manifest(paths)
+        ok_d, msg = enable_desktop(
+            paths,
+            manifest,
+            proxy_url=proxy_url,
+            install_commands=install_commands,
+            dry_run=dry_run,
+            env=env_map,
+            runner=runner or run_cmd,
+            config=cfg,
+        )
+        if ok_d and not dry_run:
+            save_manifest(paths, manifest)
+        if as_json:
+            print(json.dumps({"ok": ok_d, "action": "enable", "message": msg}, sort_keys=True))
+            return 0 if ok_d else 1
+        (ok if ok_d else bad)(msg)
+        return 0 if ok_d else 1
+
+    if action == "disable":
+        manifest = load_manifest(paths)
+        ok_d, msg = disable_desktop(
+            paths,
+            manifest,
+            keep_commands=not remove_commands,
+            dry_run=dry_run,
+            env=env_map,
+            runner=runner or run_cmd,
+        )
+        if ok_d and not dry_run:
+            save_manifest(paths, manifest)
+        if as_json:
+            print(json.dumps({"ok": ok_d, "action": "disable", "message": msg}, sort_keys=True))
+            return 0 if ok_d else 1
+        (ok if ok_d else bad)(msg)
+        return 0 if ok_d else 1
+
+    if action == "launch":
+        ok_l, msg = launch_desktop(
+            paths,
+            routed=routed,
+            runner=runner or run_cmd,
+            env=env_map,
+            popen_fn=popen_fn,
+            dry_run=dry_run,
+            config=cfg,
+        )
+        if as_json:
+            print(json.dumps({"ok": ok_l, "action": "launch", "message": msg}, sort_keys=True))
+            return 0 if ok_l else 1
+        (ok if ok_l else bad)(msg)
+        return 0 if ok_l else 1
+
+    if action == "restart":
+        ok_r, msg = restart_desktop(
+            paths,
+            routed=routed,
+            runner=runner or run_cmd,
+            env=env_map,
+            popen_fn=popen_fn,
+            dry_run=dry_run,
+            config=cfg,
+        )
+        if as_json:
+            print(json.dumps({"ok": ok_r, "action": "restart", "message": msg}, sort_keys=True))
+            return 0 if ok_r else 1
+        (ok if ok_r else bad)(msg)
+        return 0 if ok_r else 1
+
+    if action == "commands":
+        if remove_commands:
+            count, items = remove_opencode_commands(paths, dry_run=dry_run)
+            msg = f"{'Would remove' if dry_run else 'Removed'} {count} managed slash command(s)"
+        else:
+            count, items = install_opencode_commands(paths, dry_run=dry_run)
+            msg = f"{'Would install' if dry_run else 'Installed'} {count} managed slash command(s) in {paths.opencode_commands_dir}"
+        if as_json:
+            print(json.dumps({"ok": True, "action": "commands", "count": count, "files": [str(p) for p in items], "message": msg}, sort_keys=True))
+            return 0
+        ok(msg)
+        return 0
+
+    bad(f"unknown desktop action: {action}")
+    return 2
+
+
 def cmd_dash(dash_argv: Optional[List[str]] = None) -> int:
     from .dashboard.app import main as dash_main
 
@@ -1660,6 +1878,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_guard.add_argument("--config", type=Path, default=None)
     p_guard.add_argument("--profile", default=None)
     p_guard.add_argument("--json", action="store_true")
+
+    p_desk = sub.add_parser("desktop", help="integrate OpenCode Desktop with sethop routing and slash commands")
+    p_desk.add_argument(
+        "desktop_action",
+        nargs="?",
+        choices=["status", "enable", "disable", "launch", "restart", "commands"],
+        default="status",
+    )
+    p_desk.add_argument("--no-commands", action="store_true", help="skip installing /sethop* slash commands on enable")
+    p_desk.add_argument("--remove", action="store_true", dest="remove_commands", help="remove managed /sethop* slash commands")
+    desk_mode = p_desk.add_mutually_exclusive_group()
+    desk_mode.add_argument("--routed", action="store_true", help="force launching/restarting through sethop wrapper")
+    desk_mode.add_argument("--direct", action="store_true", help="force launching/restarting directly without proxy")
+    p_desk.add_argument("--dry-run", action="store_true")
+    p_desk.add_argument("--config", type=Path, default=None)
+    p_desk.add_argument("--profile", default=None)
+    p_desk.add_argument("--json", action="store_true")
     return parser
 
 
@@ -1884,6 +2119,19 @@ def _dispatch(argv: Optional[Sequence[str]] = None) -> int:
             _paths_from_args(args),
             action=args.guard_action,
             foreground=args.foreground,
+            as_json=args.json,
+            config_path=args.config,
+            profile=args.profile,
+        )
+    if args.command == "desktop":
+        routed_opt: Optional[bool] = True if args.routed else (False if args.direct else None)
+        return cmd_desktop(
+            _paths_from_args(args),
+            action=args.desktop_action,
+            install_commands=not args.no_commands,
+            remove_commands=args.remove_commands,
+            routed=routed_opt,
+            dry_run=args.dry_run,
             as_json=args.json,
             config_path=args.config,
             profile=args.profile,

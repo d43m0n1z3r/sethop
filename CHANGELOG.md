@@ -2,6 +2,25 @@
 
 All notable changes to `sethop` are documented in this file.
 
+## [1.10.0] - 2027-01-02
+
+### Added
+- **Cross-platform OpenCode Desktop integration (`sethop/desktop.py`)**:
+  - Loopback-safe launcher wrappers exporting `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (upper/lower) with `NO_PROXY=127.0.0.1,localhost,::1` so Tauri webview ↔ sidecar traffic stays direct:
+    - **Linux**: XDG `.desktop` overrides (`~/.local/share/applications/`) with backup & restore of pre-existing user entries, Flatpak export discovery (user & system), and `~/Applications/OpenCode*.AppImage` fallback.
+    - **macOS**: non-destructive `~/Applications/OpenCode (sethop).app` launcher bundle copying the real app's `.icns` icon and `CFBundleIconFile` into `Info.plist`.
+    - **Windows**: non-destructive `%LOCALAPPDATA%\sethop\sethop-desktop.cmd`, windowless `sethop-desktop.vbs` forwarding `WScript.Arguments`, expanded `OpenCode.exe` install path detection (incl. `Program Files (x86)` and `Programs\opencode*`), and Start Menu `OpenCode (sethop).lnk` shortcut.
+  - Managed OpenCode slash commands (`/sethop`, `/sethop-hop`, `/sethop-status`, `/sethop-toggle`, `/sethop-usage`, `/sethop-diag`, `/sethop-web`) tagged with `<!-- Managed by sethop -->` so user-owned commands are never overwritten or deleted.
+  - New CLI command `sethop desktop [status|enable|disable|launch|restart|commands]` (`--no-commands`, `--remove`, `--routed`, `--direct`, `--dry-run`, `--json`), `[desktop]` config section (`enabled`, `binary_path`, `install_commands`, `auto_restart_on_toggle`), and `check_desktop` diagnostic.
+  - Automatic `sethop toggle` sync (`unlimited` ↔ `account`), `sethop uninstall` cleanup & backup restoration, and best-effort `sethop desktop enable` hook in `installers/install.sh` and `installers/install.ps1`.
+  - Full monitoring and control parity in the TUI `Services` panel and Web Dashboard (`desktop route/unroute`, `desktop restart`, and status badge).
+- **Multi-directory log scanning (`sethop/logscan.py`) & CLI binary guard (`sethop/router.py`)**:
+  - Added `find_latest_log_in_dirs()` and `Paths.opencode_log_dirs` so quota monitoring covers CLI and Desktop logs across Linux, macOS, and Windows.
+  - Added `is_desktop_gui_binary()` so `find_real_opencode_binary()` skips the Linux Desktop GUI binary when auto-resuming stuck sessions.
+
+### Fixed
+- **Windows `proxy.env` quoting (`sethop/core.py`)**: write unquoted `SETHOP_PROXY_URL` / `SETHOP_NO_PROXY` on Windows (and strip stray single quotes in `sethop-desktop.cmd`) so `cmd.exe` parses proxy URLs cleanly.
+
 ## [1.9.1] - 2026-12-30
 
 ### Fixed

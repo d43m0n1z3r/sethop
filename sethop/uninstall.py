@@ -663,6 +663,28 @@ def uninstall(
     if not rootless:
         _remove_sudoers(ctx, manifest)
 
+    # Remove sethop-managed OpenCode Desktop wrappers and slash commands
+    # (restoring any backed-up user .desktop overrides).
+    from .desktop import disable_desktop
+
+    ok_desk, desk_msg = disable_desktop(
+        paths,
+        manifest,
+        keep_commands=False,
+        dry_run=dry_run,
+        env=ctx.env,
+        runner=ctx.runner,
+    )
+    if not ok_desk:
+        ctx.failures += 1
+        bad(desk_msg)
+    elif "No OpenCode Desktop wrapper present" in desk_msg:
+        muted(desk_msg)
+    elif dry_run:
+        say(desk_msg)
+    else:
+        ok(desk_msg)
+
     manifest_copy = dict(manifest)
     manifest_copy["_keep_config"] = keep_config
     manifest_copy["_purge"] = purge

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import List, Mapping, Optional
 
 
 def detect_platform() -> str:
@@ -32,6 +32,7 @@ class Paths:
     appdata: Optional[Path] = None
     xdg_state_home: Optional[Path] = None
     xdg_config_home: Optional[Path] = None
+    xdg_data_home: Optional[Path] = None
     config_override: Optional[Path] = None
 
     # ---------------------------------------------------------------- factories
@@ -58,6 +59,7 @@ class Paths:
             appdata = Path(env.get("APPDATA") or (home / "AppData" / "Roaming"))
         xdg_state = env.get("XDG_STATE_HOME")
         xdg_config = env.get("XDG_CONFIG_HOME")
+        xdg_data = env.get("XDG_DATA_HOME")
         cfg_override: Optional[Path] = Path(config_path) if config_path is not None else None
         if cfg_override is None and env.get("SETHOP_CONFIG"):
             cfg_override = Path(env["SETHOP_CONFIG"])
@@ -74,6 +76,7 @@ class Paths:
             appdata=appdata,
             xdg_state_home=Path(xdg_state) if xdg_state else None,
             xdg_config_home=Path(xdg_config) if xdg_config else None,
+            xdg_data_home=Path(xdg_data) if xdg_data else None,
             config_override=cfg_override,
         )
 
@@ -172,6 +175,58 @@ class Paths:
             assert self.local_appdata is not None
             return self.local_appdata / "openhop" / "logs"
         return self.home / ".local" / "share" / "opencode" / "log"
+
+    @property
+    def opencode_log_dirs(self) -> List[Path]:
+        if self.platform == "windows":
+            dirs: List[Path] = []
+            if self.local_appdata is not None:
+                dirs.append(self.local_appdata / "opencode" / "log")
+            if self.appdata is not None:
+                dirs.append(self.appdata / "ai.opencode.desktop" / "logs")
+            if self.local_appdata is not None:
+                dirs.append(self.local_appdata / "openhop" / "logs")
+            return dirs
+        if self.platform == "macos":
+            return [
+                self.home / ".local" / "share" / "opencode" / "log",
+                self.home / "Library" / "Logs" / "ai.opencode.desktop",
+            ]
+        cfg_base = self.xdg_config_home or (self.home / ".config")
+        return [
+            self.home / ".local" / "share" / "opencode" / "log",
+            cfg_base / "ai.opencode.desktop" / "logs",
+        ]
+
+    @property
+    def desktop_launcher(self) -> Path:
+        if self.platform == "windows":
+            return self.share_dir / "sethop-desktop.cmd"
+        return self.bin_dir / "sethop-desktop"
+
+    @property
+    def desktop_vbs_launcher(self) -> Path:
+        return self.share_dir / "sethop-desktop.vbs"
+
+    @property
+    def xdg_applications_dir(self) -> Path:
+        base = self.xdg_data_home or (self.home / ".local" / "share")
+        return base / "applications"
+
+    @property
+    def desktop_backups_dir(self) -> Path:
+        return self.state_dir / "desktop-backups"
+
+    @property
+    def macos_launcher_app(self) -> Path:
+        return self.home / "Applications" / "OpenCode (sethop).app"
+
+    @property
+    def opencode_commands_dir(self) -> Path:
+        if self.platform == "windows":
+            return self.home / ".config" / "opencode" / "commands"
+        base = self.xdg_config_home or (self.home / ".config")
+        return base / "opencode" / "commands"
 
     @property
     def opencode_db_file(self) -> Path:
